@@ -56,11 +56,11 @@ export default function CleaningSchedules({ desks, desksUnavailable, feed }) {
       {actionError && <p className="notice notice--error" role="alert">{actionError}</p>}
       {message && <p className="notice" role="status">{message}</p>}
       {data && <>
-        {!data.scheduler_enabled && <p className="notice" role="status">Automatic cleaning is paused on the server. You can manage schedules; planned times will not trigger movement until the scheduler is enabled.</p>}
+        {!data.scheduler_enabled && <p className="notice" role="status">Automatic cleaning is {data.scheduler_status === 'failed' ? 'unavailable after a scheduler or storage failure' : 'paused'} on the server. You can manage schedules; planned times will not trigger movement until the scheduler is enabled.</p>}
         <p>Facility timezone: <strong>{data.timezone}</strong>. Monitoring refreshes every five seconds.</p>
         {desksUnavailable && <p className="notice notice--error" role="alert">Desk data is unavailable. Restore the desk connection to change desk selections and save schedules.</p>}
         {editor && <CleaningScheduleForm key={editor.new ? 'new' : editor.schedule_id} schedule={editor.new ? null : editor}
-          desks={desks} timezone={data.timezone} limits={data.height_limits_mm} busy={busy}
+          desks={desks} timezone={data.timezone} limits={data.height_limits_mm} maxDesks={data.max_desks} busy={busy}
           unavailable={Boolean(error) || desksUnavailable} onSave={save} onClose={() => setEditor(null)} />}
         {!data.schedules.length && <p className="notice">No schedules yet. Create a schedule to choose desks and daily cleaning times.</p>}
         <div className="cleaning-schedule-list">
@@ -78,8 +78,15 @@ export default function CleaningSchedules({ desks, desksUnavailable, feed }) {
             </article>
           ))}
         </div>
-        <CleaningRunHistory runs={data.runs} timezone={data.timezone} stale={Boolean(error)} />
       </>}
+        {feed.current.error && <p role="alert">{feed.current.error}</p>}
+        {feed.history.error && <p role="alert">{feed.history.error}</p>}
+        {(feed.current.data || feed.history.data) && <CleaningRunHistory runs={[...(feed.current.data?.runs || []), ...(feed.history.data?.runs || [])]} timezone={data?.timezone || 'Europe/Copenhagen'} stale={Boolean(feed.history.error || feed.current.error)} />}
+        <div className="review-pages">
+          <button disabled={!feed.offset} onClick={() => feed.setOffset(feed.offset - 20)}>Previous runs</button>
+          <button disabled={feed.history.data?.next_offset == null}
+            onClick={() => feed.setOffset(feed.history.data.next_offset)}>Next runs</button>
+        </div>
     </section>
   );
 }

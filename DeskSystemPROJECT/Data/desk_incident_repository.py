@@ -4,12 +4,7 @@ from ..Domain.desk_faults import classify_faults
 from .database import transaction
 
 
-_ACTIVE_OPERATION_STATES = [
-    "pending_warning",
-    "countdown",
-    "dispatching",
-    "monitoring",
-]
+from ..Domain.group_states import ACTIVE_STATES as _ACTIVE_OPERATION_STATES
 
 
 def observe_reading(cursor, desk_id, state, reading_id):
@@ -68,7 +63,7 @@ def observe_reading(cursor, desk_id, state, reading_id):
                 reading_id,
                 reading_id,
                 desk_id,
-                _ACTIVE_OPERATION_STATES,
+                list(_ACTIVE_OPERATION_STATES),
             ),
         )
 

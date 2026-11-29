@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .Data.database import DatabaseError
 from .Data.review_repository import ReviewError
-from .Domain.desk_workflow import DeskWorkflow
+from .Domain.group_operations import GroupOperationError
+from .Domain.desk_observations import DeskObservations
 from .Domain.review_workflow import DECISIONS, MAX_EXPLANATION, MAX_NAME, MIN_EXPLANATION, ReviewWorkflow
 from .config import get_simulator_config
 
@@ -32,14 +33,16 @@ _STATUS = {
 def get_review_workflow(request: Request) -> ReviewWorkflow:
     """The review workflow with the live simulator client; tests replace this dependency."""
     return ReviewWorkflow(
-        lambda: DeskWorkflow(*get_simulator_config()),
-        group_service=getattr(request.app.state, "group_service", None),
+        lambda: DeskObservations(*get_simulator_config()),
+        group_service=request.app.state.group_service, reserve_desks=request.app.state.group_service.reserve_review,
     )
 
 
 def _call(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
+    except GroupOperationError as error:
+        raise HTTPException(409 if error.reason == "conflict" else 503, str(error)) from None
     except ReviewError as error:
         raise HTTPException(status_code=_STATUS.get(error.reason, 400), detail=str(error)) from None
     except DatabaseError:
@@ -156,6 +159,7 @@ class ReviewRecord(BaseModel):
 
 
 class ReviewRecordsResponse(BaseModel):
+    next_offset: int | None = None
     records: List[ReviewRecord]
 
 
@@ -227,7 +231,9 @@ def get_review_records(
     subject_type: Optional[Literal["cleaning_run", "group_operation", "desk_incident"]] = None,
     subject_id: Optional[str] = None,
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     workflow: ReviewWorkflow = Depends(get_review_workflow),
 ):
     """The documented decisions and acknowledgements, newest first."""
-    return {"records": _call(workflow.records, subject_type, subject_id, limit)}
+    rows = _call(workflow.records, subject_type, subject_id, limit + 1, offset)
+    return {"records": rows[:limit], "next_offset": offset + limit if len(rows) > limit else None}

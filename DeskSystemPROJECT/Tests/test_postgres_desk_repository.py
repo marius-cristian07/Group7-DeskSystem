@@ -1,6 +1,7 @@
 import pytest
 
-from Data.desk_repository import DatabaseError, save_desk
+from DeskSystemPROJECT.Data.database import DatabaseError
+from DeskSystemPROJECT.Data.desk_repository import save_desk
 
 
 @pytest.fixture

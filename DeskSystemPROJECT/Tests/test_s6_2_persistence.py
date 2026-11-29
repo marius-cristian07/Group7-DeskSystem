@@ -62,6 +62,9 @@ class MemoryStore:
             return None
         return dict(self.operations[operation_id]), self._desks_of(operation_id)
 
+    def load_operations(self, operation_ids):
+        return [self.load_operation(key) for key in operation_ids if key in self.operations]
+
     def list_operations(self, limit, offset):
         rows = sorted(self.operations.values(), key=lambda op: op["created_at"], reverse=True)
         return [(dict(op), self._desks_of(op["operation_id"])) for op in rows[offset:offset + limit]]
@@ -76,9 +79,9 @@ def at_target_record(desk_id, position=1000):
 
 def make_workflow(log, command_id=7):
     workflow = Mock()
-    workflow.api.get_desk.side_effect = lambda _url, _key, desk_id: at_target_record(desk_id)
+    workflow.observations.read.side_effect = lambda desk_id, **kw: at_target_record(desk_id)
 
-    def request_height(desk_id, target_mm):
+    def request_height(desk_id, target_mm, **kwargs):
         log.append(("send", desk_id))
         return MoveResult(desk_id, target_mm, "accepted", accepted_mm=target_mm,
                           command_id=command_id, outcome="moving")

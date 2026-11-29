@@ -181,6 +181,11 @@ def create_group_operation(
 
 
 # Declared before /{operation_id} so "active-warning" is not read as an operation ID.
+@router.get("/settings")
+def group_settings(service: GroupOperationService = Depends(get_group_service)):
+    return {"movement_ready": service.movement_ready, "max_desks": service.settings.max_desks}
+
+
 @router.get("/active-warning", response_model=ActiveWarningsResponse)
 def get_active_warning(service: GroupOperationService = Depends(get_group_service)):
     operations = [GroupOperationResponse.from_view(view) for view in service.active_warnings()]
@@ -194,16 +199,16 @@ def get_group_operation_history(
 ):
     """Return saved operations, including those from before a restart."""
 
-    views = _call(service.history, limit, offset)
+    views = _call(service.history, limit + 1, offset)
 
     return OperationHistoryResponse(
         operations=[
             GroupOperationResponse.from_view(view)
-            for view in views
+            for view in views[:limit]
         ],
         limit=limit,
         offset=offset,
-        next_offset=offset + limit if len(views) == limit else None,
+        next_offset=offset + limit if len(views) > limit else None,
     )
 @router.get("/{operation_id}", response_model=GroupOperationResponse)
 def get_group_operation(operation_id: str, service: GroupOperationService = Depends(get_group_service)):

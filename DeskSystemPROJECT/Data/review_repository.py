@@ -32,7 +32,7 @@ SUBJECT_INCIDENT = "desk_incident"
 # Runs that are still moving or waiting for review. Another automatic start must not touch their desks.
 _RUN_STATES_THAT_BLOCK_STARTS = ("needs_review", "raising", "cleaning", "returning")
 # Group operations that have not finished.
-_ACTIVE_OPERATION_STATES = ("pending_warning", "countdown", "dispatching", "monitoring")
+from ..Domain.group_states import ACTIVE_STATES as _ACTIVE_OPERATION_STATES
 
 
 def block_on_every_unresolved_incident():
@@ -168,9 +168,8 @@ def describe_blockers(blockers, limit=5):
         parts.append(label)
     if len(blockers) > limit:
         parts.append(f"{len(blockers) - limit} more")
-    return (
-        "Automatic start blocked by unresolved items on these desks: " + "; ".join(parts)
-        + ". A manager must review and resolve them first. No desk was moved."
+    return "Automatic start blocked by " + "; ".join(parts) + (
+        ". Wait for active work to finish. Review items marked needs_review."
     )
 
 
@@ -236,7 +235,7 @@ def _require_idle(cursor, desk_ids, ignore_run_id=None):
     busy_runs = [row[0] for row in cursor.fetchall()]
     if busy or busy_runs:
         raise ReviewError(
-            "A movement for these desks is still in progress. Wait until it has finished. Nothing was changed.",
+            "A movement for these desks is still in progress. Wait until it has finished. No resolution was recorded.",
             "busy",
         )
     cursor.execute(
@@ -245,7 +244,7 @@ def _require_idle(cursor, desk_ids, ignore_run_id=None):
     faulty = sorted({row[0] for row in cursor.fetchall()})
     if faulty:
         raise ReviewError(
-            f"Desk(s) still have an active fault: {', '.join(faulty)}. Nothing was changed.", "desk_not_ready",
+            f"Desk(s) still have an active fault: {', '.join(faulty)}. No resolution was recorded.", "desk_not_ready",
         )
 
 
@@ -266,7 +265,7 @@ def _add_record(cursor, subject_type, subject_id, action, decision, explanation,
 
 def _resolve_linked(cursor, operation_ids, decision, explanation, recorded_by, desk_checks):
     """Resolve the operations still needing review and the cleared incidents they caused."""
-    resolved = {"group_operations": [], "desk_incidents": []}
+    resolved = {"cleaning_runs": [], "group_operations": [], "desk_incidents": []}
     if not operation_ids:
         return resolved
     cursor.execute(
@@ -298,14 +297,21 @@ def _resolve_linked(cursor, operation_ids, decision, explanation, recorded_by, d
     return resolved
 
 
-def _require_checked(desk_ids, desk_checks):
+def _require_checked(cursor, desk_ids, desk_checks):
     unchecked = sorted(set(desk_ids) - set(desk_checks))
     if unchecked:
         raise ReviewError(
             f"The desks changed while this was being reviewed ({', '.join(unchecked)}). "
-            "Try again. Nothing was changed.",
+            "Try again. No resolution was recorded.",
             "changed",
         )
+
+    cursor.execute("""SELECT DISTINCT ON (desk_id) desk_id, reading_id
+                      FROM desk_readings WHERE desk_id = ANY(%s)
+                      ORDER BY desk_id, observed_at DESC, reading_id DESC""", (desk_ids,))
+    latest = dict(cursor.fetchall())
+    if any(latest.get(desk_id) != desk_checks[desk_id]["reading_id"] for desk_id in desk_ids):
+        raise ReviewError("A newer observation superseded the review evidence. Check the desks again.", "changed")
 
 
 def resolve_run(run_id, desk_checks, decision, explanation, recorded_by):
@@ -327,10 +333,10 @@ def resolve_run(run_id, desk_checks, decision, explanation, recorded_by):
         status, raise_id, return_id = row
         if status != "needs_review":
             raise ReviewError(
-                f"This run is not waiting for review (status: {status}). Nothing was changed.", "not_reviewable",
+                f"This run is not waiting for review (status: {status}). No resolution was recorded.", "not_reviewable",
             )
         desk_ids = _run_desk_ids(cursor, run_id)
-        _require_checked(desk_ids, desk_checks)
+        _require_checked(cursor, desk_ids, desk_checks)
         _require_idle(cursor, desk_ids, ignore_run_id=run_id)
 
         cursor.execute(
@@ -364,11 +370,11 @@ def resolve_operation(operation_id, desk_checks, decision, explanation, recorded
             raise ReviewError("Group operation not found", "not_found")
         if row[0] != "needs_review":
             raise ReviewError(
-                f"This operation is not waiting for review (review state: {row[0]}). Nothing was changed.",
+                f"This operation is not waiting for review (review state: {row[0]}). No resolution was recorded.",
                 "not_reviewable",
             )
         desk_ids = _operation_desk_ids(cursor, operation_id)
-        _require_checked(desk_ids, desk_checks)
+        _require_checked(cursor, desk_ids, desk_checks)
         _require_idle(cursor, desk_ids)
         # The record for the operation itself is written by _resolve_linked.
         resolved = _resolve_linked(cursor, [operation_id], decision, explanation, recorded_by, desk_checks)
@@ -396,16 +402,16 @@ def resolve_incident(incident_id, desk_checks, decision, explanation, recorded_b
         desk_id, review_state, cleared_at = row
         if review_state != "needs_review":
             raise ReviewError(
-                f"This incident is not waiting for review (review state: {review_state}). Nothing was changed.",
+                f"This incident is not waiting for review (review state: {review_state}). No resolution was recorded.",
                 "not_reviewable",
             )
         if cleared_at is None:
             raise ReviewError(
                 "The fault is still active. An incident can be resolved only after the desk has "
-                "reported no fault. Nothing was changed.",
+                "reported no fault. No resolution was recorded.",
                 "desk_not_ready",
             )
-        _require_checked([desk_id], desk_checks)
+        _require_checked(cursor, [desk_id], desk_checks)
         _require_idle(cursor, [desk_id])
         cursor.execute(
             """
@@ -432,7 +438,7 @@ def acknowledge_incident(incident_id, note, recorded_by):
             UPDATE desk_incidents
             SET acknowledged_at = COALESCE(acknowledged_at, CURRENT_TIMESTAMP)
             WHERE incident_id = %s AND review_state = 'needs_review'
-            RETURNING acknowledged_at
+            RETURNING acknowledged_at, cleared_at IS NULL, operation_id
             """,
             (incident_id,),
         )
@@ -443,12 +449,13 @@ def acknowledge_incident(incident_id, note, recorded_by):
             if found is None:
                 raise ReviewError("Desk incident not found", "not_found")
             raise ReviewError(
-                "This incident has already been resolved. Nothing was changed.", "not_reviewable",
+                "This incident has already been resolved. No resolution was recorded.", "not_reviewable",
             )
         record_id, recorded_at = _add_record(
             cursor, SUBJECT_INCIDENT, incident_id, "acknowledged", None, note, recorded_by, None,
         )
-    return {"record_id": record_id, "recorded_at": recorded_at, "acknowledged_at": row[0]}
+    return {"record_id": record_id, "recorded_at": recorded_at, "acknowledged_at": row[0],
+            "blocks_starts": incident_blocks_starts(row[1], row[2])}
 
 
 # ---------- reading ----------
@@ -459,25 +466,19 @@ def list_unresolved(desk_id=None):
     Runs and operations that need review always block. An incident blocks as described in
     block_on_every_unresolved_incident; each one says so in `blocks_starts`."""
     with transaction() as cursor:
-        cursor.execute(
-            """
-            SELECT r.run_id, r.schedule_id, s.name, r.occurrence_date, r.status,
-                   r.raise_operation_id, r.return_operation_id, r.updated_at
-            FROM cleaning_runs AS r
-            JOIN cleaning_schedules AS s ON s.schedule_id = r.schedule_id
-            WHERE r.status = 'needs_review'
-            ORDER BY r.run_id
-            """
-        )
-        runs = []
-        for run_id, schedule_id, name, day, status, raise_id, return_id, updated in cursor.fetchall():
-            runs.append({
-                "run_id": run_id, "schedule_id": schedule_id, "schedule_name": name,
-                "occurrence_date": day, "status": status,
-                "raise_operation_id": raise_id, "return_operation_id": return_id, "updated_at": updated,
-            })
-        for run in runs:
-            run["desk_ids"] = _run_desk_ids(cursor, run["run_id"])
+        cursor.execute("""
+            SELECT r.run_id, r.schedule_id, COALESCE(r.schedule_snapshot->>'name', s.name) AS schedule_name,
+                   r.occurrence_date, r.status, r.raise_operation_id, r.return_operation_id, r.updated_at, ids.desk_ids
+            FROM cleaning_runs r JOIN cleaning_schedules s USING (schedule_id)
+            CROSS JOIN LATERAL (SELECT ARRAY(
+                SELECT sd.desk_id FROM cleaning_schedule_desks sd WHERE sd.schedule_id = r.schedule_id
+                UNION SELECT od.desk_id FROM group_operation_desks od
+                      WHERE od.operation_id IN (r.raise_operation_id, r.return_operation_id)
+                ORDER BY 1) AS desk_ids) ids
+            WHERE r.status = 'needs_review' AND (%s IS NULL OR %s = ANY(ids.desk_ids))
+            ORDER BY r.run_id""", (desk_id, desk_id))
+        fields = [col[0] for col in cursor.description]
+        runs = [dict(zip(fields, row)) for row in cursor.fetchall()]
 
         cursor.execute(
             """
@@ -487,8 +488,9 @@ def list_unresolved(desk_id=None):
             LEFT JOIN group_operation_desks AS d ON d.operation_id = o.operation_id
             WHERE o.review_state = 'needs_review'
             GROUP BY o.operation_id, o.reason, o.state, o.finished_at, o.created_at
+            HAVING %s IS NULL OR %s = ANY(array_agg(d.desk_id))
             ORDER BY o.created_at, o.operation_id
-            """
+            """, (desk_id, desk_id)
         )
         operations = [
             {"operation_id": op_id, "reason": reason, "state": state, "finished_at": finished, "desk_ids": desks}
@@ -500,8 +502,9 @@ def list_unresolved(desk_id=None):
             SELECT incident_id, desk_id, fault_category, first_seen_at, last_seen_at, cleared_at,
                    acknowledged_at, operation_id
             FROM desk_incidents WHERE review_state = 'needs_review'
+              AND (%s IS NULL OR desk_id = %s)
             ORDER BY incident_id
-            """
+            """, (desk_id, desk_id)
         )
         strict = block_on_every_unresolved_incident()
         incidents = [
@@ -511,10 +514,6 @@ def list_unresolved(desk_id=None):
             for i, desk, cat, first, last, cleared, ack, op in cursor.fetchall()
         ]
 
-    if desk_id is not None:
-        runs = [item for item in runs if desk_id in item["desk_ids"]]
-        operations = [item for item in operations if desk_id in item["desk_ids"]]
-        incidents = [item for item in incidents if item["desk_id"] == desk_id]
     blocking = sorted({
         *(desk for item in runs for desk in item["desk_ids"]),
         *(desk for item in operations for desk in item["desk_ids"]),
@@ -524,7 +523,7 @@ def list_unresolved(desk_id=None):
             "blocking_desk_ids": blocking}
 
 
-def list_records(subject_type=None, subject_id=None, limit=50):
+def list_records(subject_type=None, subject_id=None, limit=50, offset=0):
     query = (
         "SELECT record_id, subject_type, subject_id, action, decision, explanation, "
         "recorded_by, desk_checks, recorded_at FROM review_records WHERE TRUE"
@@ -536,8 +535,8 @@ def list_records(subject_type=None, subject_id=None, limit=50):
     if subject_id is not None:
         query += " AND subject_id = %s"
         parameters.append(str(subject_id))
-    query += " ORDER BY record_id DESC LIMIT %s"
-    parameters.append(limit)
+    query += " ORDER BY record_id DESC LIMIT %s OFFSET %s"
+    parameters.extend((limit, offset))
     with transaction() as cursor:
         cursor.execute(query, parameters)
         names = [column[0] for column in cursor.description]

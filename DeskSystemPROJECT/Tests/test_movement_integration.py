@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 from DeskSystemPROJECT.Domain.desk_workflow import DeskWorkflow
-from DeskSystemPROJECT.server import app, get_movement_workflow
+from DeskSystemPROJECT.server import app, get_movement_workflow, get_group_service
+from DeskSystemPROJECT.Domain.group_operations import GroupOperationService
 
 
 @unittest.skipUnless(os.environ.get("DESK_RUN_MOVEMENT_TESTS") == "1",
@@ -44,6 +45,20 @@ class MovementIntegrationTests(unittest.TestCase):
             thread = threading.Thread(target=simulator.serve_forever, daemon=True)
             thread.start()
             try:
+                from DeskSystemPROJECT.Data.desk_api_client import DeskAPIError, get_json
+
+                base = f"http://127.0.0.1:{simulator.server_port}/api/v2/test-key/desks/desk-2"
+                other.lastErrors = []
+                self.assertEqual(get_json(base)["lastErrors"], [])
+                with self.assertRaises(DeskAPIError) as missing_category:
+                    get_json(base + "/lastErrors")
+                self.assertEqual(missing_category.exception.status_code, 404)
+
+                # A stationary collision persists across ticks until actual movement.
+                other._generate_error()
+                other.update()
+                other.update()
+                self.assertTrue(get_json(base)["state"]["isAntiCollision"])
                 readings, commands = Mock(), Mock()
                 readings.save_desk.return_value = 7
                 commands.desk_exists.return_value = True
@@ -52,8 +67,9 @@ class MovementIntegrationTests(unittest.TestCase):
                     f"http://127.0.0.1:{simulator.server_port}", "test-key",
                     readings=readings, commands=commands, connect=Mock(),
                 )
+                groups = GroupOperationService(lambda: workflow)
                 with patch.dict(os.environ, {"DATABASE_URL": ""}), patch.dict(
-                    app.dependency_overrides, {get_movement_workflow: lambda: workflow},
+                    app.dependency_overrides, {get_group_service: lambda: groups, get_movement_workflow: lambda: workflow},
                 ), TestClient(app) as client:
                     response = client.post("/api/desks/desk-1/height", json={"target_position_mm": 1000})
                 self.assertEqual(response.status_code, 200)

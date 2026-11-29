@@ -27,6 +27,8 @@ class HeightResponse(BaseModel):
     fault_codes: list[str] = Field(default_factory=list)
     last_position_mm: int | None = None
     last_speed_mms: int | None = None
+    last_status: str | None = None
+    desk_name: str | None = None
     at_target: bool | None = None
 
     @classmethod
@@ -57,4 +59,6 @@ class HeightResponse(BaseModel):
             last_position_mm=result.last_position_mm,
             last_speed_mms=result.last_speed_mms,
             at_target=result.at_target,
+            desk_name=result.reading.name if result.reading else None,
+            last_status=result.reading.status if result.reading else None,
         )

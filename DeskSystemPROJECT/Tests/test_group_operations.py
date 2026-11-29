@@ -10,7 +10,7 @@ not move physical desks or require PostgreSQL, a running simulator, or a Pico.
 """
 
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import serial
 
@@ -25,7 +25,7 @@ from DeskSystemPROJECT.Domain.group_operations import (
     DeskBusyError,
 )
 
-from DeskSystemPROJECT.server import warn_before_movement
+from DeskSystemPROJECT.pico_warning import warn_before_movement
 
 
 class FakeClock:
@@ -40,7 +40,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.clock = FakeClock()
         self.workflow = Mock()
-        self.workflow.api.get_desk.return_value = {"state": {"status": "Normal"}}
+        self.workflow.observations.read.return_value = {"state": {"status": "Normal"}}
         self.workflow.connect.return_value.close = Mock()
         self.spawn = Mock()
         self.settings = GroupOperationSettings(
@@ -145,7 +145,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
                 pass
 
     def test_preflight_fault_prevents_warning_and_releases_reservation(self):
-        self.workflow.api.get_desk.return_value = {
+        self.workflow.observations.read.return_value = {
             "state": {"status": "Error", "isAntiCollision": False}
         }
         with self.assertRaises(GroupOperationError) as error:
@@ -154,7 +154,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         self.spawn.assert_not_called()
 
         # A failed preflight must not leave a desk permanently reserved.
-        self.workflow.api.get_desk.return_value = {"state": {"status": "Normal"}}
+        self.workflow.observations.read.return_value = {"state": {"status": "Normal"}}
         self.assertEqual(self.create().state, "pending_warning")
 
     def test_successful_group_dispatch_is_monitored_until_every_desk_reaches_target(self):
@@ -169,7 +169,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
             MoveResult("desk-a", 1000, "accepted", accepted_mm=1000, command_id=11),
             MoveResult("desk-b", 1000, "accepted", accepted_mm=1000, command_id=12),
         ]
-        self.workflow.api.get_desk.return_value = {
+        self.workflow.observations.read.return_value = {
             "state": {"status": "Normal", "position_mm": 1000, "speed_mms": 0}
         }
         # The injected spawn callback is run synchronously to keep the test deterministic.
@@ -237,7 +237,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         stop_event.wait.side_effect = finish_countdown
 
         # Let START receive ACTIVE, then let FINISH time out after the unrelated CLEAR.
-        with patch("DeskSystemPROJECT.server.time") as serial_time:
+        with patch("DeskSystemPROJECT.pico_warning.time") as serial_time:
             serial_time.monotonic.side_effect = [0, 0, 0, 0, 1]
             with self.assertRaisesRegex(serial.SerialException, "No reply"):
                 warn_before_movement(port, self.service, operation_id, stop_event)
@@ -288,7 +288,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         self.workflow.request_height.return_value = MoveResult(
             "desk-a", 1000, "accepted", accepted_mm=1000, command_id=11,
         )
-        self.workflow.api.get_desk.side_effect = [
+        self.workflow.observations.read.side_effect = [
             {"state": {"status": "Normal"}},
             {"state": {
                 "status": "Normal", "position_mm": 1000, "speed_mms": 0,
@@ -298,7 +298,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         worker, operation_id = self.spawn.call_args.args
         worker(operation_id)
 
-        self.workflow.request_height.assert_called_once_with("desk-a", 1000)
+        self.workflow.request_height.assert_called_once_with("desk-a", 1000, before_send=ANY)
         result = self.service.get(operation_id)
         self.assertEqual(result.state, "failed")
         self.assertEqual(result.desks[0].result, "desk_error")
@@ -313,13 +313,13 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         self.clock.now = 10
         self.service.finish_pico_warning(operation.operation_id)
 
-        def send(desk_id, target):
+        def send(desk_id, target, **kwargs):
             if desk_id == "desk-a":
                 return MoveResult(desk_id, target, "accepted", accepted_mm=target, command_id=21)
             return MoveResult(desk_id, target, "failed", command_id=22)
 
         self.workflow.request_height.side_effect = send
-        self.workflow.api.get_desk.return_value = {
+        self.workflow.observations.read.return_value = {
             "state": {"status": "Normal", "position_mm": 1000, "speed_mms": 0}
         }
         worker, operation_id = self.spawn.call_args.args

@@ -1,9 +1,7 @@
 // Browser requests for a desk's saved history (S4-4). These read what the backend
 // stored in PostgreSQL, so they keep working when the simulator is offline.
-// getJson (in desks.js) handles HTTP, JSON and error messages. useDeskHistory calls
-// the two functions below and decides when to refresh.
 
-import { getJson } from './desks';
+import { getJson } from './http';
 
 /**
  * @typedef {{reading_id: number, desk_id: string, recorded_at: string,

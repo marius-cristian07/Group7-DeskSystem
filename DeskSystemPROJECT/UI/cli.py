@@ -10,8 +10,10 @@
 """
 
 import argparse
+import math
 import sys
 
+from .movement_client import LocalMovementClient
 from ..config import DEFAULT_BASE_URL, get_simulator_config
 from ..Domain.desk_workflow import STATUS_ACCEPTED, STATUS_UNKNOWN, DeskWorkflow, WorkflowError
 
@@ -50,6 +52,8 @@ def non_negative_seconds(text):
         value = float(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError("the wait must be finite")
     if value < 0:
         raise argparse.ArgumentTypeError("the wait cannot be negative")
     return value
@@ -182,6 +186,8 @@ def run_move(workflow, desk_id, height_mm, wait_s):
         else:
             _error(f"  WARNING: the follow-up reading was not saved: {result.reading_error}")
 
+        if result.outcome == "awaiting_movement":
+            print("  The desk was stationary away from the target at the follow-up reading.")
         if result.outcome == "desk_error":
             _error(f"  Desk fault detected: {', '.join(result.fault_codes)}. Check the desk before another command.")
         elif result.outcome == "unverified":
@@ -190,7 +196,7 @@ def run_move(workflow, desk_id, height_mm, wait_s):
     return 0 if result.succeeded else 1
 
 
-def main(argv=None, env=None, workflow_factory=DeskWorkflow):
+def main(argv=None, env=None, workflow_factory=None):
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -199,12 +205,19 @@ def main(argv=None, env=None, workflow_factory=DeskWorkflow):
         parser.print_help()
         return 0
 
+    if args.command == "move" and workflow_factory is None:
+        try:
+            return run_move(LocalMovementClient(), args.desk_id, args.height_mm, args.wait)
+        except WorkflowError as error:
+            _error(f"Error: {error}")
+            return 1
+
     base_url, api_key = get_simulator_config(env)
     if not api_key:
         _error("Set DESK_API_KEY before starting the application.")
         return 1
 
-    workflow = workflow_factory(base_url, api_key)
+    workflow = (workflow_factory or DeskWorkflow)(base_url, api_key)
     try:
         if args.command == "show":
             return run_show(workflow)

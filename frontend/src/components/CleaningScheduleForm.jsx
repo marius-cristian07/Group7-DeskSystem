@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { schedulePayload, validateSchedule, windowDescription } from '../utils/cleaningSchedule';
 
-export default function CleaningScheduleForm({ schedule, desks, timezone, limits, busy, unavailable, onSave, onClose }) {
+export default function CleaningScheduleForm({ schedule, desks, timezone, limits, maxDesks, busy, unavailable, onSave, onClose }) {
   const prefix = useId();
   const errorSummary = useRef(null);
   // copy existing values when editing and use defaults when creating
@@ -77,6 +77,7 @@ export default function CleaningScheduleForm({ schedule, desks, timezone, limits
             {selectedDesks.map((desk) => (
               <label key={desk.desk_id}>
                 <input type="checkbox" checked={form.desk_ids.includes(desk.desk_id)}
+                  disabled={!form.desk_ids.includes(desk.desk_id) && form.desk_ids.length >= maxDesks}
                   onChange={(event) => change('desk_ids', event.target.checked
                     ? [...form.desk_ids, desk.desk_id] : form.desk_ids.filter((id) => id !== desk.desk_id))} />
                 {desk.name} <small>({desk.desk_id})</small>

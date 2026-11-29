@@ -11,6 +11,7 @@
 
 """Review, acknowledgement and resolution of cleaning failures."""
 
+from contextlib import nullcontext
 import logging
 from datetime import datetime, timezone
 
@@ -55,32 +56,39 @@ def _clean_name(name):
     return name.strip() or None
 
 
+
+
 class ReviewWorkflow:
-    def __init__(self, workflow_factory, group_service=None, repository=review_repository):
-        # workflow_factory returns a DeskWorkflow: the same simulator client and reading
-        # storage as the movement paths. It is used only to READ desks here.
-        self._workflow_factory = workflow_factory
+    def __init__(self, observations_factory, group_service=None, repository=review_repository, reserve_desks=None):
+        self._observations_factory = observations_factory
         self._group_service = group_service
         self._repository = repository
+        self._reserve_desks = reserve_desks or (lambda ids: nullcontext())
 
     # ---------- resolving ----------
 
     def resolve_run(self, run_id, decision, explanation, recorded_by=None):
         explanation, recorded_by = validate_decision(decision, explanation, recorded_by)
-        checks = self._checked_desks(SUBJECT_RUN, run_id)
-        result = self._repository.resolve_run(run_id, checks, decision, explanation, recorded_by)
+        desk_ids = self._review_desks(SUBJECT_RUN, run_id)
+        with self._reserve_desks(desk_ids):
+            checks = self._read_desks(desk_ids)
+            result = self._repository.resolve_run(run_id, checks, decision, explanation, recorded_by)
         return self._finish(SUBJECT_RUN, run_id, decision, explanation, recorded_by, checks, result)
 
     def resolve_operation(self, operation_id, decision, explanation, recorded_by=None):
         explanation, recorded_by = validate_decision(decision, explanation, recorded_by)
-        checks = self._checked_desks(SUBJECT_OPERATION, operation_id)
-        result = self._repository.resolve_operation(operation_id, checks, decision, explanation, recorded_by)
+        desk_ids = self._review_desks(SUBJECT_OPERATION, operation_id)
+        with self._reserve_desks(desk_ids):
+            checks = self._read_desks(desk_ids)
+            result = self._repository.resolve_operation(operation_id, checks, decision, explanation, recorded_by)
         return self._finish(SUBJECT_OPERATION, operation_id, decision, explanation, recorded_by, checks, result)
 
     def resolve_incident(self, incident_id, decision, explanation, recorded_by=None):
         explanation, recorded_by = validate_decision(decision, explanation, recorded_by)
-        checks = self._checked_desks(SUBJECT_INCIDENT, incident_id)
-        result = self._repository.resolve_incident(incident_id, checks, decision, explanation, recorded_by)
+        desk_ids = self._review_desks(SUBJECT_INCIDENT, incident_id)
+        with self._reserve_desks(desk_ids):
+            checks = self._read_desks(desk_ids)
+            result = self._repository.resolve_incident(incident_id, checks, decision, explanation, recorded_by)
         return self._finish(SUBJECT_INCIDENT, incident_id, decision, explanation, recorded_by, checks, result)
 
     def _finish(self, subject_type, subject_id, decision, explanation, recorded_by, checks, result):
@@ -103,7 +111,7 @@ class ReviewWorkflow:
     # ---------- acknowledging ----------
 
     def acknowledge_incident(self, incident_id, note=None, recorded_by=None):
-        """Record that the fault has been seen. It is still unresolved and still blocks starts."""
+        """Record acknowledgement and report the current automatic-start policy."""
         recorded_by = _clean_name(recorded_by)
         if note is not None and (not isinstance(note, str) or len(note.strip()) > MAX_EXPLANATION):
             raise ReviewError(f"The note can be at most {MAX_EXPLANATION} characters.", "invalid_input")
@@ -115,13 +123,14 @@ class ReviewWorkflow:
             "acknowledged_at": result["acknowledged_at"],
             "recorded_at": result["recorded_at"],
             "record_id": result["record_id"],
-            "message": ("Acknowledged. The incident is not resolved: it still needs a review and "
-                        "still blocks automatic starts on this desk."),
+            "message": ("Acknowledged. The incident is not resolved. " +
+                        ("It still blocks automatic starts on this desk." if result["blocks_starts"]
+                         else "This cleared incident currently allows automatic starts.")),
         }
 
     # ---------- the fresh desk checks ----------
 
-    def _checked_desks(self, subject_type, subject_id):
+    def _review_desks(self, subject_type, subject_id):
         """Read every involved desk now. All must be reachable, healthy and standing still."""
         context = self._repository.get_review_context(subject_type, subject_id)
         if context is None:
@@ -129,32 +138,32 @@ class ReviewWorkflow:
         if not context["reviewable"]:
             raise ReviewError(
                 f"This record is not waiting for review (current state: {context['status']}). "
-                "Nothing was changed.",
+                "No resolution was recorded.",
                 "not_reviewable",
             )
         # An incident that is still active is checked AFTER the fresh reading: a healthy
         # reading clears it, and the repository refuses if it is still active then.
-        return self._read_desks(context["desk_ids"])
+        return context["desk_ids"]
 
     def _read_desks(self, desk_ids):
-        workflow = self._workflow_factory()
+        observations = self._observations_factory()
         try:
-            workflow.api.validate_config(workflow.base_url, workflow.api_key)
+            observations.validate()
         except DeskAPIError:
             raise ReviewError(
-                "The simulator address or API key is not configured. Nothing was changed.", "unavailable",
+                "The simulator address or API key is not configured. No resolution was recorded.", "unavailable",
             ) from None
 
         checks, problems = {}, []
         for desk_id in sorted(desk_ids):
             try:
-                record = workflow.api.get_desk(workflow.base_url, workflow.api_key, desk_id)
+                record = observations.read(desk_id)
             except DeskAPIError as error:
                 if error.status_code == 404:
                     problems.append(f"{desk_id}: the desk is not available")
                     continue
                 raise ReviewError(
-                    "The simulator could not be reached to check the desks. Nothing was changed.",
+                    "The simulator could not be reached to check the desks. No resolution was recorded.",
                     "simulator_unavailable",
                 ) from None
             state = record["state"]
@@ -162,11 +171,11 @@ class ReviewWorkflow:
             try:
                 # Saved as evidence of what was seen. A healthy reading also clears an active
                 # incident, exactly as the history collector would.
-                reading_id = workflow.readings.save_desk(record)
+                reading_id = observations.save(record)
             except DatabaseError:
                 raise ReviewError(
                     "The fresh reading could not be saved, so the check cannot be documented. "
-                    "Nothing was changed.",
+                    "No resolution was recorded.",
                     "unavailable",
                 ) from None
             if health.blocks_movement:
@@ -185,7 +194,7 @@ class ReviewWorkflow:
         if problems:
             raise ReviewError(
                 "The desks are not ready to be marked as reviewed: " + "; ".join(problems)
-                + ". Nothing was changed.",
+                + ". No resolution was recorded.",
                 "desk_not_ready",
             )
         return checks
@@ -195,9 +204,9 @@ class ReviewWorkflow:
     def unresolved(self, desk_id=None):
         return self._repository.list_unresolved(desk_id)
 
-    def records(self, subject_type=None, subject_id=None, limit=50):
+    def records(self, subject_type=None, subject_id=None, limit=50, offset=0):
         if subject_type not in (None, SUBJECT_RUN, SUBJECT_OPERATION, SUBJECT_INCIDENT):
             raise ReviewError("Unknown subject_type", "invalid_input")
-        if not 1 <= limit <= 200:
+        if not 1 <= limit <= 201:
             raise ReviewError("limit must be 1-200", "invalid_input")
-        return self._repository.list_records(subject_type, subject_id, limit)
+        return self._repository.list_records(subject_type, subject_id, limit, offset)

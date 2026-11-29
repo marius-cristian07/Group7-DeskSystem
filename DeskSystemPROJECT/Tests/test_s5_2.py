@@ -17,6 +17,11 @@ from DeskSystemPROJECT.cleaning_schedules_api import router
 from DeskSystemPROJECT.group_operations_api import get_group_service
 
 
+def claimed(run_id):
+    return run_id, {"desk_ids": ["desk-a"], "cleaning_height_mm": 1200, "return_height_mm": 720,
+                    "start_at": "2026-11-17T21:00:00+00:00", "end_at": "2026-11-18T05:00:00+00:00"}
+
+
 class TimingTests(unittest.TestCase):
     def test_overnight_and_dst(self):
         schedule = {"timezone": "Europe/Copenhagen", "start_time": time(22), "end_time": time(6)}
@@ -60,9 +65,9 @@ class SchedulerTests(unittest.TestCase):
               patch.object(scheduler, "mark_overdue"),
               patch.object(scheduler, "mark_missed_starts"),
               patch.object(scheduler, "get_due_actions") as due,
-              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.get_schedule", return_value=schedule),
-              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.claim_cleaning_start", return_value=101) as start,
-              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.claim_cleaning_return", return_value=101),
+              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.list_schedules", return_value=[schedule]),
+              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.claim_cleaning_start", return_value=claimed(101)) as start,
+              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.claim_cleaning_return", return_value=claimed(101)),
               patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.save_raise_operation", return_value=True) as save_up,
               patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.save_return_operation", return_value=True) as save_down):
             due.return_value = [("start", 10, day)]
@@ -70,9 +75,11 @@ class SchedulerTests(unittest.TestCase):
             due.return_value = [("return", 10, day)]
             scheduler.tick(service, datetime(2026, 11, 18, 5, tzinfo=timezone.utc))
             self.assertEqual(service.create.call_args_list,
-                             [call(["desk-a"], 1200, reason="Scheduled cleaning: raise desks", automatic=True),
-                              call(["desk-a"], 720, reason="Scheduled cleaning: return desks", automatic=True)])
-            start.assert_called_once_with(10, day, datetime(2026, 11, 17, 21, tzinfo=timezone.utc))
+                             [call(["desk-a"], 1200, reason="Scheduled cleaning: raise desks", automatic=True,
+                                   start_before=datetime(2026, 11, 17, 21, 1, tzinfo=timezone.utc).timestamp()),
+                              call(["desk-a"], 720, reason="Scheduled cleaning: return desks", automatic=True,
+                                   start_before=datetime(2026, 11, 18, 5, 1, tzinfo=timezone.utc).timestamp())])
+            self.assertEqual(start.call_args.args[:2], (10, day))
             save_up.assert_called_once_with(101, "up")
             save_down.assert_called_once_with(101, "down")
 
@@ -125,8 +132,8 @@ class SchedulerTests(unittest.TestCase):
               patch.object(scheduler, "mark_overdue"),
               patch.object(scheduler, "mark_missed_starts"),
               patch.object(scheduler, "get_due_actions", return_value=[("start", 8, date(2026, 11, 17))]),
-              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.get_schedule", return_value=schedule),
-              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.claim_cleaning_start", return_value=17),
+              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.list_schedules", return_value=[schedule]),
+              patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.claim_cleaning_start", return_value=claimed(17)),
               patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.save_raise_operation", return_value=False),
               patch("DeskSystemPROJECT.Domain.cleaning_scheduler.repository.set_run_status") as status):
             scheduler.tick(service, datetime(2026, 11, 17, 21, tzinfo=timezone.utc))
@@ -157,14 +164,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/cleaning-schedules", json=self.data).status_code, 422)
 
     def test_conflict_is_409(self):
-        with (patch("DeskSystemPROJECT.cleaning_schedules_api.desk_exists", return_value=True),
+        with (patch("DeskSystemPROJECT.cleaning_schedules_api.missing_desk_ids", return_value=[]),
               patch("DeskSystemPROJECT.cleaning_schedules_api.repository.create_schedule",
                     side_effect=ScheduleConflictError("Conflicts with schedule 1"))):
             response = self.client.post("/api/cleaning-schedules", json=self.data)
             self.assertEqual(response.status_code, 409)
 
     def test_active_update_is_409(self):
-        with (patch("DeskSystemPROJECT.cleaning_schedules_api.desk_exists", return_value=True),
+        with (patch("DeskSystemPROJECT.cleaning_schedules_api.missing_desk_ids", return_value=[]),
               patch("DeskSystemPROJECT.cleaning_schedules_api.repository.update_schedule",
                     side_effect=ScheduleBusyError("Busy"))):
             response = self.client.put("/api/cleaning-schedules/3", json=self.data)

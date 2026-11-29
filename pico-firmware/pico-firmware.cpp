@@ -9,6 +9,7 @@
 #include "lwip/apps/http_client.h"
 #include <atomic>
 #include <string>
+#include "warning_protocol.h"
 
 enum class HealthResult
 {
@@ -67,13 +68,8 @@ static void check_backend()
 constexpr uint LED_RED = 7;
 constexpr uint BUTTON = 10;
 constexpr uint BUZZER = 20;
-constexpr int BLINKPHASE_MS = 250;
-
-static std::string movementId;
-static bool warningActive = false;
+static WarningProtocol warning;
 static volatile bool buttonPressed = false;
-static absolute_time_t warningStarted;
-static absolute_time_t usbTimeout;
 
 void warnsignalSet(bool on)
 {
@@ -101,84 +97,17 @@ void warningInit()
     gpio_set_irq_enabled_with_callback(BUTTON, GPIO_IRQ_EDGE_RISE, true, buttonPressedCallback);
 }
 
-void stopWarning()
-{
-    warningActive = false;
-    warnsignalSet(false);
-}
-
 void handleWarningCommand(const std::string &line)
 {
-    if (line == "STOP")
-    {
-        stopWarning();
-        movementId.clear();
-        printf("IDLE\n");
-        return;
-    }
-
-    // Each command belongs to one movement, e.g. START followed by its ID.
-    const auto space = line.find(' ');
-    if (space == std::string::npos)
-        return;
-    const std::string command = line.substr(0, space);
-    const std::string id = line.substr(space + 1);
-    if (id.size() != 32)
-        return;
-
-    if (command == "START" && movementId.empty())
-    {
-        movementId = id;
-        buttonPressed = false;
-        warningStarted = get_absolute_time();
-        warningActive = true;
-        warnsignalSet(!buttonPressed && !gpio_get(BUTTON));
-    }
-    if (id != movementId)
-    {
-        printf("UNKNOWN %s\n", id.c_str());
-        return;
-    }
-
-    usbTimeout = make_timeout_time_ms(2000);
-    if (buttonPressed || gpio_get(BUTTON))
-    {
-        buttonPressed = true;
-        stopWarning();
-        printf("CANCEL %s\n", id.c_str());
-    }
-    else if (warningActive && command == "FINISH")
-    {
-        stopWarning();
-        const bool cancelled = buttonPressed || gpio_get(BUTTON);
-        printf("%s %s\n", cancelled ? "CANCEL" : "CLEAR", id.c_str());
-    }
-    else if (warningActive && (command == "POLL" || command == "START"))
-    {
-        printf("ACTIVE %s\n", id.c_str());
-    }
-    else
-    {
-        printf("UNKNOWN %s\n", id.c_str());
-    }
+    const auto reply = warning.command(line, time_us_64() / 1000,
+        [] { buttonPressed = false; },
+        [] { return buttonPressed || gpio_get(BUTTON); }, warnsignalSet);
+    if (!reply.empty()) printf("%s\n", reply.c_str());
 }
 
 void updateWarning()
 {
-    if (warningActive)
-    {
-        if (buttonPressed || time_reached(usbTimeout))
-        {
-            buttonPressed = true;
-            stopWarning();
-        }
-        else
-        {
-            const int64_t elapsedMs = absolute_time_diff_us(warningStarted, get_absolute_time()) / 1000;
-            warnsignalSet((elapsedMs / BLINKPHASE_MS) % 2 == 0);
-        }
-    }
-
+    warnsignalSet(warning.signal(time_us_64() / 1000, buttonPressed || gpio_get(BUTTON)));
     static std::string line;
     int ch;
     while ((ch = getchar_timeout_us(0)) >= 0)

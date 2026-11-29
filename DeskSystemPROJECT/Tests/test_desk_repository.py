@@ -22,7 +22,7 @@ class RepositoryTests(unittest.TestCase):
         record = sample_desk()
         self.assertEqual(desk_repository.save_desk(record), 42)
 
-        calls = self.cursor.execute.call_args_list
+        calls = [c for c in self.cursor.execute.call_args_list if "advisory" not in c.args[0] and not c.args[0].startswith("SET LOCAL")]
 
         self.assertEqual(
             calls[0].args[1],
@@ -32,7 +32,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(
             calls[1].args[1],
             (
-                record["desk_id"], 1320, 0, "Normal",
+                record["desk_id"], None, 1320, 0, "Normal",
                 67, 18, False, False, False, False,
             ),
         )
@@ -62,7 +62,7 @@ class RepositoryTests(unittest.TestCase):
 
     def test_identity_has_no_reading(self):
         desk_command_repository.save_desk_identity(sample_desk())
-        self.cursor.execute.assert_called_once()
+        self.assertEqual(len([c for c in self.cursor.execute.call_args_list if "INSERT" in c.args[0]]), 1)
         self.assertNotIn("desk_readings", self.cursor.execute.call_args.args[0])
 
     def test_command_keeps_requested_height(self):

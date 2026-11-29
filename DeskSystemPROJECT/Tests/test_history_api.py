@@ -62,6 +62,8 @@ class HistoryAPITests(unittest.TestCase):
                 "reading_id": 1,
                 "desk_id": self.desk_id,
                 "recorded_at": "2026-10-27T10:03:27+01:00",
+                "is_position_lost": False, "is_anti_collision": False,
+                "is_overload_protection_up": False, "is_overload_protection_down": False,
                 "position_mm": 1100,
                 "speed_mms": 0,
                 "status": "Normal",

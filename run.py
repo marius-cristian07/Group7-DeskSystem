@@ -36,9 +36,9 @@ def check_setup():
         raise RuntimeError("Simulator is missing. Run: git submodule update --init --recursive")
     node = shutil.which("node")
     if not node or not (FRONTEND / "node_modules/vite/bin/vite.js").is_file():
-        raise RuntimeError("Install Node.js and run npm install in frontend/. See SETUP.md.")
+        raise RuntimeError("Install Node.js and run npm ci in frontend/. See SETUP.md.")
     result = subprocess.run(
-        [python, "-c", "import fastapi, uvicorn"], capture_output=True, text=True,
+        [python, "-c", "import uvicorn, DeskSystemPROJECT.server, serial, psycopg2, pydantic, tzdata"], capture_output=True, text=True,
     )
     if result.returncode:
         raise RuntimeError("Install the Python packages from requirements.txt. See SETUP.md.")

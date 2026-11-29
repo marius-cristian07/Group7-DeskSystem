@@ -7,15 +7,16 @@ Purpose   : KAN-30 Read the Pico's warning and button responses over USB before 
 # the backend serves live desk data and saves history in the background
 # GET desk routes read live data; POST height runs the shared movement workflow.
 
+from .read_models import Catalogue, LiveDesk, ReadingHistory, CommandHistory, IncidentHistory
 import logging
 import math
 import os
 import threading
 import time
-import serial
+from .pico_warning import run_pico_warning
 from .Data import group_operation_repository
 from .Data.desk_incident_repository import list_incidents
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 
 from datetime import datetime
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -25,7 +26,7 @@ from .Data.desk_api_client import DeskAPIError, get_desk, get_desk_ids
 from .config import FRONTEND_PORT, get_simulator_config
 from .Domain.desk_workflow import DeskWorkflow, WorkflowError
 from .Domain.desk_faults import classify_faults
-from .Data.database import DatabaseError
+from .Data.database import DatabaseError, acquire_backend_owner
 from .Data.desk_command_repository import desk_exists
 from .Data.desk_history_repository import get_desk_readings, get_desk_commands, list_stored_desks
 from .Domain.group_operations import DeskBusyError, GroupOperationError, GroupOperationService, GroupOperationSettings, WARNING_STATES
@@ -60,69 +61,7 @@ def _collect_history(stop_event, interval):
         stop_event.wait(interval)
 
 
-def pico_command(port, command, operation_id=""):
-    message = f"{command} {operation_id}".strip()
-    port.write((message + "\n").encode("ascii"))
-    deadline = time.monotonic() + 1
-    while time.monotonic() < deadline:
-        line = port.read_until(b"\n", 128)
-        if not line.endswith(b"\n"):
-            continue
-        reply = line.decode("ascii", errors="replace").split()
-        if command == "STOP" and reply == ["IDLE"]:
-            return "IDLE"
-        if len(reply) == 2 and reply[1] == operation_id:
-            return reply[0]
-    raise serial.SerialException("No reply from the Pico")
-
-
-def warn_before_movement(port, service, operation_id, stop_event):
-    command = "START"
-    try:
-        while not stop_event.is_set():
-            reply = pico_command(port, command, operation_id)
-            if reply == "CANCEL":
-                service.cancel(operation_id)
-                return
-            if command == "FINISH" and reply == "CLEAR":
-                service.finish_pico_warning(operation_id)
-                return
-            if reply != "ACTIVE" or command == "FINISH":
-                raise serial.SerialException("Pico lost the current warning")
-
-            service.acknowledge(operation_id, "pico")
-            stop_event.wait(0.1)
-            movement = service.get(operation_id)
-            if movement.state not in WARNING_STATES:
-                return
-            command = "POLL"
-            if movement.seconds_remaining == 0:
-                command = "FINISH"
-    finally:
-        # A USB disconnect or shutdown during the warning cancels this movement.
-        if service.get(operation_id).state in WARNING_STATES:
-            service.cancel(operation_id)
-
-
-def run_pico_warning(port_name, service, stop_event):
-    while not stop_event.is_set():
-        try:
-            with serial.Serial(port_name, 115200, timeout=0.15, write_timeout=0.5) as port:
-                port.reset_input_buffer()
-                pico_command(port, "STOP")
-                while not stop_event.is_set():
-                    for movement in service.active_warnings():
-                        if "pico" in movement.required_channels:
-                            warn_before_movement(port, service, movement.operation_id, stop_event)
-                            pico_command(port, "STOP")
-                            break
-                    stop_event.wait(0.1)
-        except (OSError, GroupOperationError) as error:
-            logger.warning("Pico on %s: %s", port_name, error)
-            stop_event.wait(2)
-
-
-def _run_cleaning_scheduler(group_service, stop_event):
+def _run_cleaning_scheduler(group_service, stop_event, state):
     """Check cleaning schedules every five seconds."""
 
     scheduler = CleaningScheduler()
@@ -130,138 +69,66 @@ def _run_cleaning_scheduler(group_service, stop_event):
     while not stop_event.is_set():
         try:
             scheduler.tick(group_service)
+            state.scheduler_status = "running" if group_service.movement_ready else "failed"
         except Exception:
+            state.scheduler_status = "failed"
             logger.exception("Cleaning scheduler failed")
 
         stop_event.wait(5)
 
 @asynccontextmanager
 async def lifespan(_app):
-    # Keep the collector tied to the backend lifetime.
+    database_configured = bool(os.environ.get("DATABASE_URL", "").strip())
+    configured = os.environ.get("CLEANING_SCHEDULER_ENABLED") == "1"
+    settings = GroupOperationSettings.from_env()
+    if configured and not database_configured:
+        raise RuntimeError("DATABASE_URL is required for the cleaning scheduler")
+    interval = float(os.environ.get("DESK_HISTORY_INTERVAL_SECONDS", DEFAULT_HISTORY_INTERVAL)) if database_configured else DEFAULT_HISTORY_INTERVAL
+    if not math.isfinite(interval) or interval <= 0:
+        raise ValueError("DESK_HISTORY_INTERVAL_SECONDS must be a positive number")
+
     stop_event = threading.Event()
-    collector = None
+    service = GroupOperationService(get_movement_workflow, settings, store=group_operation_repository)
+    _app.state.group_service = service
+    _app.state.scheduler_configured = configured
+    _app.state.scheduler_status = "paused"
 
-    database_configured = bool(
-        os.environ.get("DATABASE_URL", "").strip()
-    )
+    with ExitStack() as stack:
+        def start_thread(name, target, *args):
+            thread = threading.Thread(name=name, target=target, args=args, daemon=True)
+            thread.start()
+            stack.callback(thread.join)
 
-    if database_configured:
-        try:
-            interval = float(os.environ.get(
-                "DESK_HISTORY_INTERVAL_SECONDS",
-                str(DEFAULT_HISTORY_INTERVAL),
-            ))
-        except ValueError:
-            raise ValueError(
-                "DESK_HISTORY_INTERVAL_SECONDS must be a positive number"
-            ) from None
-
-        if not math.isfinite(interval) or interval <= 0:
-            raise ValueError(
-                "DESK_HISTORY_INTERVAL_SECONDS must be a positive number"
-            )
-
-        collector = threading.Thread(
-            target=_collect_history,
-            args=(stop_event, interval),
-            name="desk_history_collector",
-            daemon=True,
-        )
-        collector.start()
-    else:
-        logger.info(
-            "desk history collection is off because DATABASE_URL is not set"
-        )
-
-    # S6-2: connect persistent group operation storage.
-    group_service = GroupOperationService(
-        lambda: get_movement_workflow(),
-        GroupOperationSettings.from_env(),
-        store=group_operation_repository,
-    )
-
-    _app.state.group_service = group_service
-
-    storage_ready = False
-    scheduler_stop = threading.Event()
-    scheduler_thread = None
-    pico_thread = None
-
-    try:
-        # Recover unfinished operations before allowing group movements.
+        owner = None
         if database_configured:
             try:
-                group_service.recover_interrupted()
+                owner = acquire_backend_owner()
             except DatabaseError:
-                logger.exception(
-                    "Could not recover unfinished group operations. "
-                    "Group movements are disabled until backend restart."
-                )
-            else:
-                group_service.start()
-                storage_ready = True
-        else:
-            logger.warning(
-                "DATABASE_URL is not configured. "
-                "Group movements are disabled."
-            )
-
-        pico_port = os.environ.get("DESK_PICO_PORT")
-
-        if pico_port and storage_ready:
-            pico_thread = threading.Thread(
-                target=run_pico_warning,
-                args=(pico_port, group_service, scheduler_stop),
-                name="pico_warning",
-                daemon=True,
-            )
-            pico_thread.start()
-
-        if os.environ.get("CLEANING_SCHEDULER_ENABLED") == "1":
-            if not database_configured:
-                raise RuntimeError(
-                    "DATABASE_URL is required for the cleaning scheduler"
-                )
-
-            if storage_ready:
-                # Do not replay unfinished movements after a restart.
-                interrupted = mark_interrupted_runs()
-
-                logger.info(
-                    "Cleaning runs requiring review after restart: %s",
-                    interrupted,
-                )
-
-                scheduler_thread = threading.Thread(
-                    target=_run_cleaning_scheduler,
-                    args=(group_service, scheduler_stop),
-                    name="cleaning_scheduler",
-                    daemon=True,
-                )
-                scheduler_thread.start()
-            else:
-                logger.warning(
-                    "Cleaning scheduler is disabled because "
-                    "operation storage recovery failed."
-                )
-
-        yield
-
-    finally:
-        scheduler_stop.set()
-
-        if scheduler_thread is not None:
-            scheduler_thread.join(timeout=5)
-
-        if pico_thread is not None:
-            pico_thread.join(timeout=5)
-
-        group_service.stop()
-
-        if collector is not None:
+                logger.exception("Could not acquire database ownership. Movement is disabled.")
+            if owner is not None:
+                stack.callback(owner.close)
+        try:
+            if owner is not None:
+                try:
+                    service.recover_interrupted()
+                    mark_interrupted_runs()
+                except DatabaseError:
+                    service.disable_movements()
+                    logger.exception("Storage recovery failed. Movement is disabled until restart.")
+                else:
+                    service.start()
+                    start_thread("desk_history_collector", _collect_history, stop_event, interval)
+                    if port := os.environ.get("DESK_PICO_PORT"):
+                        start_thread("pico_warning", run_pico_warning, port, service, stop_event)
+                    if configured:
+                        _app.state.scheduler_status = "running"
+                        start_thread("cleaning_scheduler", _run_cleaning_scheduler, service, stop_event, _app.state)
+            if configured and not service.movement_ready:
+                _app.state.scheduler_status = "failed"
+            yield
+        finally:
             stop_event.set()
-            collector.join(timeout=5)
-
+            service.stop()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -279,6 +146,7 @@ def get_movement_workflow():
 def request_desk_height(
     desk_id: str,
     request: HeightRequest,
+    wait_s: float = Query(default=0, ge=0, allow_inf_nan=False),
     workflow: DeskWorkflow = Depends(get_movement_workflow),
     groups: GroupOperationService = Depends(get_group_service),
 ):
@@ -290,9 +158,11 @@ def request_desk_height(
     try:
         # A desk that is part of a group movement cannot also take a single command.
         with groups.reserve_single(desk_id):
-            result = workflow.request_height(desk_id, request.target_position_mm)
+            result = workflow.request_height(desk_id, request.target_position_mm, wait_s=wait_s)
     except DeskBusyError as error:
         raise HTTPException(status_code=409, detail=error.detail) from None
+    except GroupOperationError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
     except WorkflowError as error:
         errors = {
             "invalid_input": (422, "Invalid desk identifier or height. Nothing was sent."),
@@ -357,7 +227,7 @@ def format_desk(desk_record):
     }
 
 
-@app.get("/api/stored-desks")
+@app.get("/api/stored-desks", response_model=Catalogue)
 def stored_desk_catalogue():
     """PostgreSQL identities and last saved timestamps for the offline history picker."""
     try:
@@ -366,18 +236,22 @@ def stored_desk_catalogue():
         raise HTTPException(503, "Database unavailable while loading stored desks") from None
 
 
-@app.get("/api/desks")
+@app.get("/api/desks", response_model=list[LiveDesk])
 def list_desks():
     """Return the current state of all available desks"""
 
     base_url, api_key = get_api_config()
     try:
         # The simulator lists IDs first; fetch each desk to build the frontend list.
-        desk_ids = get_desk_ids(base_url, api_key)
+        deadline = time.monotonic() + 4
+        desk_ids = get_desk_ids(base_url, api_key, timeout=4)
 
         desks = []
         for desk_id in desk_ids:
-            desk_record = get_desk(base_url, api_key, desk_id)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DeskAPIError("Live desk list exceeded the refresh deadline")
+            desk_record = get_desk(base_url, api_key, desk_id, timeout=remaining)
             desks.append(format_desk(desk_record))
 
         return desks
@@ -387,7 +261,7 @@ def list_desks():
         raise HTTPException(status_code=502, detail=str(error)) from error
 
 
-@app.get("/api/desks/{desk_id}")
+@app.get("/api/desks/{desk_id}", response_model=LiveDesk)
 def get_desk_state(desk_id: str):
     """Return the current state of a specific desk"""
 
@@ -402,7 +276,17 @@ def get_desk_state(desk_id: str):
             raise HTTPException(status_code=404, detail=f"Desk {desk_id} not found") from error
         raise HTTPException(status_code=502, detail=str(error)) from error
 
-@app.get("/api/desks/{desk_id}/history")
+def validate_history_window(start, end):
+    if start is not None and start.utcoffset() is None:
+        raise HTTPException(status_code=422, detail="start must be timezone-aware")
+    if end is not None and end.utcoffset() is None:
+        raise HTTPException(status_code=422, detail="end must be timezone-aware")
+
+    if start is not None and end is not None and start > end:
+        raise HTTPException(status_code=422, detail="start must be before end")
+
+
+@app.get("/api/desks/{desk_id}/history", response_model=ReadingHistory)
 def get_desk_history(
     desk_id: str,
     start: datetime | None = Query(
@@ -418,13 +302,7 @@ def get_desk_history(
     ),
 ):
     """Return saved readings for a desk, from PostgreSQL"""
-    if start is not None and start.utcoffset() is None:
-        raise HTTPException(status_code=422, detail="start must be timezone-aware")
-    if end is not None and end.utcoffset() is None:
-        raise HTTPException(status_code=422, detail="end must be timezone-aware")
-
-    if start is not None and end is not None and start > end:
-        raise HTTPException(status_code=422, detail="start must be before end")
+    validate_history_window(start, end)
     try:
         if not desk_exists(desk_id):
             raise HTTPException(status_code=404, detail=f"Desk {desk_id} not found")
@@ -439,7 +317,7 @@ def get_desk_history(
     }
 
 
-@app.get("/api/desks/{desk_id}/commands")
+@app.get("/api/desks/{desk_id}/commands", response_model=CommandHistory)
 def get_desk_command_history(
     desk_id: str,
     start: datetime | None = Query(
@@ -455,13 +333,7 @@ def get_desk_command_history(
     ),
 ):
     """Return saved command history for a desk, from PostgreSQL"""
-    if start is not None and start.utcoffset() is None:
-        raise HTTPException(status_code=422, detail="start must be timezone-aware")
-    if end is not None and end.utcoffset() is None:
-        raise HTTPException(status_code=422, detail="end must be timezone-aware")
-
-    if start is not None and end is not None and start > end:
-        raise HTTPException(status_code=422, detail="start must be before end")
+    validate_history_window(start, end)
     try:
         if not desk_exists(desk_id):
             raise HTTPException(status_code=404, detail=f"Desk {desk_id} not found")
@@ -476,7 +348,7 @@ def get_desk_command_history(
     }
 
 
-@app.get("/api/desk-incidents")
+@app.get("/api/desk-incidents", response_model=IncidentHistory)
 def get_desk_incidents(
     desk_id: str | None = None,
     operation_id: str | None = None,
@@ -491,7 +363,7 @@ def get_desk_incidents(
             desk_id,
             operation_id,
             active,
-            limit,
+            limit + 1,
             offset,
         )
     except DatabaseError:
@@ -504,12 +376,12 @@ def get_desk_incidents(
         ) from None
 
     return {
-        "incidents": incidents,
+        "incidents": incidents[:limit],
         "limit": limit,
         "offset": offset,
         "next_offset": (
             offset + limit
-            if len(incidents) == limit
+            if len(incidents) > limit
             else None
         ),
     }

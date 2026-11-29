@@ -1,3 +1,4 @@
+import OperationEvidence from './OperationEvidence';
 import { formatOccurrence, runLabel, runProblems } from '../utils/cleaningSchedule';
 import { isWarning } from './GroupOperations';
 
@@ -28,21 +29,16 @@ export default function CleaningRunHistory({ runs, timezone, stale }) {
             <p>Run {run.run_id} · Occurrence date: {run.occurrence_date}</p>
             {run.raise_requested_at && <p>Raise requested: {formatOccurrence(run.raise_requested_at, runTimezone)}</p>}
             {run.return_requested_at && <p>Return requested: {formatOccurrence(run.return_requested_at, runTimezone)}</p>}
+            {run.overdue_review && <p>Overdue movement requires review. Inspect the linked operation for its latest result.</p>}
+            {run.blocked_reason && <p className="cleaning-error">{run.blocked_reason}</p>}
             {run.status === 'needs_review' && <p className="cleaning-error">This run needs review. Movement may be incomplete or uncertain. Inspect desk positions and the operation results; no automatic retry is planned.</p>}
             {problems.length > 0 && <p className="cleaning-error"><strong>{problems.length} desk result{problems.length === 1 ? '' : 's'} did not confirm success.</strong> Review the results below.</p>}
             {(run.operations || []).map((operation) => (
               <details key={operation.operation_id} open={['partial_failure', 'failed', 'blocked', 'unavailable'].includes(operation.state)}>
                 <summary>{operation.phase === 'return' ? 'Return' : 'Raise'} group operation {operation.operation_id}: {operation.state.replaceAll('_', ' ')}</summary>
-                <p>{operation.blocked_message || operation.message}</p>
                 {isWarning(operation) && <p><a href="#movement-warnings">View the shared warning and cancel this movement</a>. Cancelling affects this occurrence; the future schedule stays enabled.</p>}
-                {operation.state === 'unavailable' && <p>Operation details are no longer available in server memory. The stored operation ID is retained for review.</p>}
-                <ul>{operation.desks.map(desk => (
-                  <li key={desk.desk_id}>
-                    {desk.desk_id}: {desk.result.replaceAll('_', ' ')}
-                    {desk.last_position_mm != null && <> ({desk.last_position_mm} mm)</>}
-                    <p>{desk.detail}</p>
-                  </li>
-                ))}</ul>
+                {operation.state === 'unavailable' && <p>Operation details could not be loaded from storage. The stored operation ID is retained for review.</p>}
+                <OperationEvidence op={operation} />
               </details>
             ))}
             {!run.operations?.length && <p>No group operation has been reported yet.</p>}

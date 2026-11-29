@@ -20,6 +20,12 @@ def desk_exists(desk_id):
         return cursor.fetchone() is not None
 
 
+def missing_desk_ids(desk_ids):
+    with transaction() as cursor:
+        cursor.execute("SELECT desk_id FROM desk WHERE desk_id = ANY(%s)", (desk_ids,))
+        return sorted(set(desk_ids) - {row[0] for row in cursor.fetchall()})
+
+
 def save_desk_identity(desk_record):
     """Create the desk needed by the command's foreign key, without a reading."""
     with transaction() as cursor:

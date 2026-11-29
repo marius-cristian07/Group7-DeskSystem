@@ -1,0 +1,326 @@
+# Desk System refactoring brief
+
+Audit of branch `refactor`, commit `1f2cd45`, 28 November 2026. Scope includes the first-party Python, React, SQL, Pico firmware, developer tooling, tests and all 17 first-party Markdown files. The simulator is a separate repository pinned at `7b8835f`. Its interface, source, documentation and integration are included below. Paths are relative to the repository root. In the findings, `Domain/`, `Data/`, `UI/` and `Tests/` are inside `DeskSystemPROJECT/`. Line numbers refer to this snapshot.
+
+## How to use this brief
+
+Give the next agent this entire file and the prompt at the end. P1 means an incorrect user-visible outcome, movement-coordination risk, loss of evidence, or broken documented setup. P2 means reliability, maintainability, testability or a limitation with a concrete consequence. P3 means cleanup. Items marked “decision” affect a supported behavior or deployment assumption. Items marked “source” follow from the implementation. Executed checks are identified explicitly. Performance findings describe how work grows with data volume. No throughput or latency benchmark was performed.
+
+## Functionality to preserve
+
+- The launcher starts the simulator, FastAPI and Vite in order, redacts the key from combined logs and shuts down its children. Stable mode uses isolated simulator state, two known desks and deterministic movement. The normal simulator persists state and can simulate users, collisions and power loss.
+- The CLI supports `show` (per-desk live results), `sync` (independent snapshot transactions) and `move` (validated request, audit result, optional wait and follow-up). Preserve script invocation, exit codes, partial failures and the ability to read desks without PostgreSQL.
+- The backend exposes 29 explicit HTTP route decorators across four files. Live catalogue/detail, liveness and the optional history collector coexist with a stored offline catalogue, time-filtered readings with ordered errors, and recorded movement requests. PostgreSQL migrations 001–005 provide the persistent model.
+- Single-desk commands distinguish rejection, acceptance, uncertain delivery, follow-up storage failure and observed motion. Group operations reserve desks, warn, count down, accept pre-dispatch cancellation, record intent before a send, monitor per-desk results and recover interrupted operations without resending. Manual and scheduled movements have different warning policies.
+- Cleaning supports create, edit, enable/disable, overlapping-window checks, daily and overnight windows in Europe/Copenhagen, DST handling, unique occurrence claims, raised/return phases, run cancellation and missed-run review. Automatic raises and returns require the Pico, including when a manual group can use the dashboard alone.
+- Incidents are derived from fresh readings. Acknowledgement, clearance and resolution have different effects. The system records reviewer decisions, links evidence, applies automatic-start blockers, and distinguishes a documented review from a subsequent explicit movement.
+- The React dashboard polls live desks, shows status, group selection and warnings, and displays offline history, height charts, command history, schedules, run progress, incidents and review records. Foreground visibility and a visible cancel control govern dashboard warning acknowledgements. The Pico provides per-operation USB warnings and physical cancellation, and a separate Wi-Fi liveness LED.
+
+## Verified baseline
+
+- `npm --prefix frontend test` passed all 18 tests. The production Vite build passed. These tests cover the desk API helpers and desk-status utility. The build checks bundling. Neither executes browser interactions.
+- The checkout's virtual environment had the application dependencies but lacked pytest. The README's unittest discovery reported a module import error in `test_s6_2_persistence.py`. With pytest supplied from a temporary directory, a fresh, isolated PostgreSQL 18 cluster, and the isolated HTTP movement test enabled, the backend reported **105 passed, 1 skipped**. The skipped launcher test passed separately with simulator files isolated and database, scheduler and Pico settings cleared.
+- Running the database persistence test a second time against the same disposable database failed during fixture setup with `DuplicateTable: relation "review_records" already exists`. A separate end-to-end review request using the real repositories and a fake healthy desk returned **HTTP 500**, with **one audit record committed** and the operation already **resolved**.
+- This was an audit. Physical Pico timing/wiring, a firmware build and browser rendering were not verified. The database checks used a disposable cluster. No user database or physical movement was needed.
+
+## Findings and acceptance criteria
+
+### Correctness and coordination
+
+F01 [P1 · verified] A successful group review looks like a failure
+Evidence: Data/review_repository.py:267,355; DeskSystemPROJECT/review_api.py (ResolvedItems); frontend/src/components/RecoveryPanel.jsx (ReviewForm)
+The operation resolver returns only group_operations and desk_incidents. Response validation also requires cleaning_runs. By then the transaction has committed, so the reviewer sees a failure and another submission can say the operation is already resolved. Return a consistent typed result for all three subject kinds. Check the HTTP body, database state and exactly one resolution record.
+
+F02 [P1 · source] CLI movement ignores reservations held by the running backend
+Evidence: UI/cli.py:151; DeskSystemPROJECT/server.py:292; Domain/group_operations.py:358
+The documented second-terminal CLI calls DeskWorkflow directly. The HTTP handler alone wraps the call in the process-local reservation. A CLI movement can therefore overlap a group warning, dispatch or monitoring for the same desk. Give supported writers one coordination mechanism, preserving offline CLI use cases that do not move desks. Test competing CLI and API requests.
+
+F03 [P1 · source] A scheduler claim can authorize different desks or times from those dispatched
+Evidence: Domain/cleaning_scheduler.py:102; Data/cleaning_schedule_repository.py:119,198
+Due detection, re-reading a schedule, claiming the occurrence and creating a group use separate snapshots. An edit between them can change the due minute, desk set or height. The claim checks current desk blockers, but the movement uses the earlier Python dictionary. Validate the due window under the claim lock and return the exact persisted desk/height/time snapshot used for dispatch. Exercise edits on both sides of the claim.
+
+F04 [P1 · source] Restart recovery assumes exclusive ownership of the whole database
+Evidence: DeskSystemPROJECT/server.py:190,226; Domain/group_operations.py:248,317; Data/group_operation_repository.py:185; Data/cleaning_schedule_repository.py:386
+Each backend owns separate in-memory reservations, timers and workers. A second instance can mark another instance’s active work interrupted and has no knowledge of its reservations. The docs already limit deployment to one worker. Enforce that ownership before recovery, or design distributed ownership if actually needed. Test that a second instance cannot modify the first instance’s live operation.
+
+F05 [P1 · source] Shutdown does not own all movement workers
+Evidence: Domain/group_operations.py:285,306,899,933,982,1067; DeskSystemPROJECT/server.py:250
+stop() joins the supervisor and cancels outstanding warnings. Spawned dispatch/monitor threads have no retained handles and do not consult the stop event before starting another send. In-flight or queued work can outlive the application lifespan. Track worker lifetimes, stop accepting work, reconcile unsent versus possibly sent intent, and test shutdown during preflight, dispatch and monitoring.
+
+F06 [P1 · source] Single-desk feedback drops an observed fault after command acceptance
+Evidence: DeskSystemPROJECT/movement_api.py:34; frontend/src/components/HeightControl.jsx:28; frontend/src/components/DeskDetails.jsx (hasError branch)
+HeightResponse can contain accepted plus desk_error or unverified and a meaningful error. The component chooses success copy using status alone and hides that error. A later fault refresh can also unmount the component and erase feedback. Present delivery and observed outcome separately. Test accepted-at-target-with-collision, uncertain follow-up, and a live refresh during submission.
+
+F07 [P1 · source] Quick-start schema instructions break normal saves
+Evidence: database/SETUP.md:44; Data/desk_repository.py (save_desk); Data/desk_incident_repository.py:15; database/004_group_operation_persistence.sql; database/005_review_workflow.sql
+The guide declares a four-table installation complete after 001. Even a healthy snapshot updates desk_incidents in the same transaction. Missing the table rolls back the reading. Later features need migration 005 as well. Establish one ordered, version-aware install/upgrade path. Verify a blank database, an existing 001 database with history, a repeat run, a sync and a review.
+
+F08 [P1 · conditional on LAN deployment] The Pico LAN example exposes privileged controls with no operator identity
+Evidence: pico-firmware/README.md:60; DeskSystemPROJECT/server.py:278,309; DeskSystemPROJECT/group_operations_api.py; DeskSystemPROJECT/review_api.py (ResolutionRequest)
+The documented Wi-Fi check binds the full FastAPI app to all interfaces. Movement, schedule changes, cancellations and reviews have no authentication or authorization dependencies. Reviewer names are self-reported. Keep the local demo simple. If LAN reachability is needed for the indicator, limit the exposed surface to health or establish authenticated operator access before exposing controls. Verify the allowed surface in each supported deployment.
+
+F48 [P1 · source] Two ways of cancelling the same return can leave different review states
+Evidence: DeskSystemPROJECT/cleaning_schedules_api.py (cancel_cleaning_run); Domain/cleaning_scheduler.py:42; frontend/src/components/CleaningRunHistory.jsx
+Cancelling a return through the group warning makes the scheduler map a cancelled return to needs_review. Cancelling through the cleaning-run endpoint cancels that same group and explicitly writes cancelled. The desks can be equally elevated, yet only one path becomes a review blocker. Define the intended post-raise policy once, use it from both paths, and test the persisted run status, UI and blockers.
+
+F51 [P2 · source] Single-command audit begins after the simulator call
+Evidence: Domain/desk_workflow.py:221; Data/desk_command_repository.py:29; Domain/group_operations.py:982
+Group dispatch has a durable intent record. Single/CLI commands send first and write their command row afterward. A crash or failed write can leave movement with no corresponding request record. Define the durability guarantee for singles. If required, introduce a correlation/intent record before sending, reconcile uncertain results conservatively, and test interruption on either side of the send.
+
+F09 [P2 · source] The scheduler can act outside its documented one-minute window
+Evidence: Domain/cleaning_scheduler.py:20,83,102; Domain/group_operations.py:548
+tick captures now once, then reconciles runs, scans schedules and runs synchronous preflight for each due action. Later actions can be issued after the permitted minute. Recheck the clock when claiming and immediately before initiating the operation. Use delayed storage and multiple due schedules in tests. Preserve the deliberate warning countdown after a timely start.
+
+F10 [P2 · source] Adjacent daily windows can be accepted and then predictably blocked
+Evidence: Domain/cleaning_schedule_validation.py:11; Domain/cleaning_scheduler.py:20,42; Data/review_repository.py (find_start_blockers)
+The overlap rule allows an end time equal to another start time for the same desk. At that minute the first run is still cleaning or returning, which blocks the next start and consumes its occurrence. Define the allowed handover behavior, communicate it in the editor, and cover both schedule ordering permutations and overnight boundaries.
+
+F11 [P2 · source] Missed-run history lacks a durable schedule revision or activation time
+Evidence: Domain/cleaning_scheduler.py:83; Data/cleaning_schedule_repository.py:174,254; database/003_cleaning_schedules.sql
+The scanner checks only yesterday and today and compares their starts with the schedule’s original created_at. Re-enabling an old schedule or changing its times can retrospectively create review items for periods when the current rules were inactive. Longer outages leave older gaps. Historical names are also joined from the current schedule. Define the intended downtime horizon and store effective revisions/occurrence snapshots. Test edit, disable/re-enable and multi-day downtime.
+
+F12 [P2 · source] Fresh review evidence and movement/incident updates are only partly coordinated
+Evidence: Domain/review_workflow.py:124,139; Data/review_repository.py:61,211; Data/desk_incident_repository.py:15; DeskSystemPROJECT/server.py:292
+The review reads desks sequentially before its transaction. The idle recheck sees group operations, certain runs and stored incidents. Single movements and incident observation do not take the same advisory lock. An intervening command or reading can invalidate the earlier evidence. Coordinate per-desk decisions and compare evidence versions/freshness at commit. Check idle-to-moving and healthy-to-faulted interleavings using controlled fakes.
+
+F13 [P2 · source] A saved observation has no acquisition time for ordering concurrent updates
+Evidence: Data/desk_repository.py (save_desk); Data/desk_incident_repository.py:15; database/001_initial_schema.sql; Domain/group_operations.py:1089
+Collector, CLI, review and monitor fetch independent snapshots before saving them. Incidents open/clear by database write order. A delayed older healthy sample can clear a more recent fault, or vice versa. Capture observation time/ordering at the boundary and handle stale observations without discarding their historical readings.
+
+F14 [P2 · source] Recovery messages misstate what changed and what is blocked
+Evidence: Domain/review_workflow.py:105,139; Data/review_repository.py:38,162
+Acknowledgement always says the incident blocks starts. Under the default policy a cleared unlinked incident can stay unresolved without blocking. Failure copy can say nothing changed after earlier readings were committed and incidents cleared. A transient active group can also produce a blocker message asking for resolution when waiting is sufficient. Derive messages from the blocker type, actual policy and committed effects.
+
+F15 [P2 · source] An accepted stationary desk away from target is labelled moving
+Evidence: Domain/desk_faults.py:37; Domain/desk_workflow.py:102,305
+The final fallback returns moving for every healthy reading outside the reached condition, even with speed zero. CLI success accepts that label. The simulator can legitimately have a delay before motion starts. Represent awaiting movement/confirmation separately from observed nonzero speed. Test pre-motion, stalled, moving, reached and faulty samples without changing delivery status.
+
+F16 [P2 · source] Schedule and group inputs disagree on what can execute
+Evidence: DeskSystemPROJECT/cleaning_schedules_api.py:21,55; Domain/group_operations.py:112,394; frontend/src/components/GroupHeightControl.jsx
+Schedule creation checks saved IDs but does not enforce the executor’s maximum 50 desks or full ID-format rules. A valid stored schedule can be refused every time it runs. The group UI can select all above that maximum. Cleaning inputs also coerce values that the single/group APIs reject. Expose common capabilities and validate them consistently at creation and execution.
+
+F17 [P2 · source] Feature availability is reported from configuration instead of actual readiness
+Evidence: DeskSystemPROJECT/server.py:185,220,324; DeskSystemPROJECT/cleaning_schedules_api.py (get_cleaning_settings); frontend/src/components/CleaningSchedules.jsx
+Failed recovery prevents the scheduler thread starting while settings can still return scheduler_enabled=true. Liveness alone is sufficient for the launcher and the green LED, but cannot tell operators why a planned run will never start. Keep the cheap liveness contract and separately expose configured, running, paused and failed states.
+
+F18 [P2 · source] CLI wait validation can fail after sending a command
+Evidence: UI/cli.py:47; Domain/desk_workflow.py:221
+The float parser accepts infinity and NaN. Infinity can raise during sleep after the command was accepted and recorded, and NaN silently skips the wait. Validate finite wait values before any side effect. Verify the workflow never sends for invalid input and that the CLI produces a normal argument error.
+
+F49 [P2 · source] The scheduler can mark a run terminal while its linked movement is still active
+Evidence: Domain/cleaning_scheduler.py:42,70; Domain/group_operations.py:1067
+mark_overdue changes a long raising/returning run to needs_review. check_operations thereafter selects only raising/returning rows. The group can still finish, and later outcomes can no longer advance the run. A transient operation-lookup error is also treated like a missing operation. Distinguish the review flag from active movement tracking, surface the linked result, and preserve the no-late-return rule.
+
+F50 [P2 · source] Automatic run refusal loses its reason
+Evidence: Domain/cleaning_scheduler.py:139; Data/cleaning_schedule_repository.py:198,327; frontend/src/components/CleaningRunHistory.jsx
+Blockers detected inside claim_cleaning_start get a blocked_reason. A refusal during group creation records only blocked or needs_review. Operators cannot distinguish unavailable storage, an unknown desk and a conflict when there is no group ID. Persist a sanitized reason with the transition and render it on the run, including when there is no linked operation.
+
+F52 [P2 · source] Lifespan can leak a collector on partial startup
+Evidence: DeskSystemPROJECT/server.py:148,170,177,190,250
+The collector starts before GroupOperationSettings.from_env() and before the cleanup try/finally. Invalid group settings can fail startup after history collection has begun. Validate settings first and register each cleanup as resources start. Test a configuration failure with history enabled and verify no collector remains.
+
+F53 [P2 · decision] Single-desk reservations last only through request processing
+Evidence: DeskSystemPROJECT/server.py:292; Domain/group_operations.py:383,418; Domain/desk_workflow.py:276
+A reservation releases after the initial follow-up even when the desk is still travelling. Preflight checks fault classification but does not require speed zero, so a later single/group target can redirect a healthy moving desk. Determine whether deliberate retargeting is supported, distinguish it from accidental overlap, and test the chosen semantics separately from CLI ownership.
+
+### Architecture, persistence and performance
+
+F19 [P2 · SRP] GroupOperationService has several independent reasons to change
+Evidence: Domain/group_operations.py:248,358,679,751,812,933,1067,1178,1235
+The 1,292-line module combines settings, public views, reservations, deadline transitions, I/O, workers, persistence mapping, recovery and display text. A warning-policy change touches the same object and lock as database serialization. First characterize transitions with the existing clock/spawn seams. Extract pure transitions, persistence mapping and worker coordination in separate steps, retaining one owner of state transitions.
+
+F20 [P2 · DIP / ISP] Read-only workflows depend on a movement-capable object and its internals
+Evidence: Domain/group_operations.py:418,435,1089; Domain/review_workflow.py:139; Domain/desk_workflow.py:140; Domain/cleaning_scheduler.py:10
+Group/review code reaches through workflow.api, base_url, api_key, readings and connect. The scheduler imports its repository module, and review errors/policy originate in Data. Tests patch nested attributes or module paths. Inject a configured desk reader, observation writer and movement command interface where needed. Keep existing injectable clocks and atomic SQL transactions. A read-only review should be testable with a dependency that cannot send commands.
+
+F21 [P2 · SRP] FastAPI composition, hardware transport and business orchestration share modules
+Evidence: DeskSystemPROJECT/server.py:44,63,107,139,278,405; DeskSystemPROJECT/cleaning_schedules_api.py (cancel_cleaning_run)
+server.py handles startup, a serial protocol, threads, live representation and history queries in 515 lines. The cleaning router coordinates cancellation across a database and a movement service. Give lifecycle, serial transport and application use cases explicit owners. Keep routers responsible for HTTP validation/status mapping and preserve dependency overrides.
+
+F22 [P2 · OCP / duplicated policy] State and validation changes need synchronized edits across layers
+Evidence: Domain/group_operations.py:46; Domain/cleaning_scheduler.py:42; Data/desk_incident_repository.py:7; Data/review_repository.py:31; frontend/src/components/GroupOperations.jsx; database/003–005
+Active-state lists, fault/uncertainty rules, tolerances, review decisions and travel limits reappear in Python, SQL, request models and React. There is already drift in schedule validation and acknowledgement copy. Define authoritative application values, keep independent database constraints, and contract-test their agreement. Use typed state transitions where they prevent impossible combinations. There is no demonstrated Liskov-substitution defect warranting a new inheritance hierarchy.
+
+F23 [P2 · source] Public operation data has several hand-maintained mappings
+Evidence: Domain/group_operations.py:158,206,839,859,1178,1235; DeskSystemPROJECT/group_operations_api.py (GroupOperationResponse.from_view)
+Mutable internals, frozen views, row dictionaries, reconstructed MoveResult and Pydantic responses repeat fields. Frozen DeskView still exposes its mutable move object. A new field can vanish on the saved-data path. Create an immutable snapshot with explicit live/historical differences and round-trip tests covering both. Preserve nullable historical deadlines and unavailable acknowledgements.
+
+F24 [P2 · source] One service lock surrounds blocking PostgreSQL operations
+Evidence: Domain/group_operations.py:751,796,812,982; Data/database.py:17
+Slow connection setup or a blocked write holds the same lock needed for unrelated acknowledgements, cancellation, listing and deadlines. PostgreSQL connections have no application default connect/statement/lock timeouts. Define latency bounds and keep slow I/O outside shared critical sections using durable compare-and-set or per-operation coordination. Retain the guarantee that dispatch intent commits before issuing a command.
+
+F25 [P2 · source] Monitoring deadlines stretch with the number of desks
+Evidence: Domain/group_operations.py:933,1067; Data/desk_api_client.py:140
+Final preflight and each monitoring sweep fetch desks serially. The deadline is checked only after a whole sweep. With up to 50 desks and a five-second request timeout, a nominal 60-second monitor can run much longer. Use the remaining time budget per request, bounded concurrency or sampling appropriate to the single-threaded simulator. Test several slow desks.
+
+F26 [P2 · source] Cleaning and review polling repeatedly load growing histories
+Evidence: Data/cleaning_schedule_repository.py:73,93,174; DeskSystemPROJECT/cleaning_schedules_api.py (get_all_schedules, get_cleaning_runs); Data/review_repository.py:456; frontend/src/hooks/useCleaningSchedules.js
+Listing schedules runs one ID query plus two queries per schedule, then another transaction per schedule for claimed dates. Every five seconds the UI fetches all runs and expands up to two linked operations per run. The scheduler also lists schedules twice per tick. Unresolved review filtering happens after loading all records and fetching run desks individually. Batch related reads, separate current work from paged history, push filters into SQL and preserve independent live refreshes. Verify query counts with multiple pages of data.
+
+F27 [P2 · source] The live desk feed fails as a unit and frontend and backend have different time budgets
+Evidence: DeskSystemPROJECT/server.py:369; Domain/desk_workflow.py:177; frontend/src/hooks/useDesks.js (refresh)
+One desk disappearing during detail reads causes HTTP 502 and the browser clears all desks. The browser’s five-second budget covers the whole list, while the backend grants each sequential request five seconds. show already has per-desk error semantics. Preserve the documented list response and freshness safeguards during restructuring. A partial-results contract is a separate decision requiring consumer changes.
+
+F28 [P2 · source] Connection churn and repeated preflights grow with desk count
+Evidence: Data/database.py:17,28; Domain/desk_workflow.py:168,268; Domain/group_operations.py:435,933; DeskSystemPROJECT/cleaning_schedules_api.py (_check_desks)
+A movement opens a connection just to close it and then opens others for identity, command and observation. Group creation, final preflight and individual dispatch each read readiness. Schedule validation opens a separate transaction per desk. Batch identity checks and reuse bounded connections where justified. Keep safety rechecks separated by a countdown or a side effect. Measure before and after.
+
+F29 [P2 · source] Historical records and SQL constraints do not fully enforce application invariants
+Evidence: database/001_initial_schema.sql (desk_commands); database/003_cleaning_schedules.sql (cleaning_runs); database/004_group_operation_persistence.sql (group_operation_desks)
+Command status, individual desk results and command status in group results are free text. Run operation links are plain text without an FK even after group storage exists. Bad values or dangling references can reach the UI. Inventory historical values and legacy pre-persistence links before adding forward migrations or validation. Preserve historic unknowns and the legitimate absence of a command for an unsent desk.
+
+F30 [P2 · source] Several HTTP responses are untyped and duplicate the contract in prose
+Evidence: DeskSystemPROJECT/server.py:337,360,405,479; DeskSystemPROJECT/cleaning_schedules_api.py; Data/desk_incident_repository.py (list_incidents)
+Live desks, stored catalogue, histories, schedules and incidents return raw dictionaries. Some routes expose SELECT * data, coupling public output to future columns. Compare with the typed group and review routes. Introduce explicit response schemas and characteristic JSON tests, including field names, ordered errors, nulls, limits and status codes. Share repeated time-range validation between readings and commands.
+
+F31 [P2 · source] A missed intermediate persistence failure is hard to distinguish from success
+Evidence: Domain/group_operations.py:679,812,933,1089
+Creation, dispatch and final writes have explicit failure behavior, but the bool returned by several countdown, per-desk and monitoring writes is ignored. A crash before the next successful write can remove observation detail from the recovered view. Define which writes are mandatory, which can be coalesced, and how degraded persistence is surfaced. Include failures between intent, observation and terminal commit.
+
+### Frontend, hardware and tooling
+
+F32 [P2 · source] HTTP timeouts and mutation feedback differ across frontend features
+Evidence: frontend/src/api/desks.js (getJson, requestDeskHeight); frontend/src/api/groupOperations.js (post); frontend/src/api/cleaning.js; frontend/src/hooks/useDeskHistory.js; frontend/src/components/RecoveryPanel.jsx
+History reads can hang with loadingNow set, preventing later polls. Single movements, schedule mutations and reviews lack a request deadline, while group posts time out after ten seconds. TimeoutError becomes a generic connection failure. Introduce a neutral HTTP client with independent read/write policies, bounded waits and explicit uncertain mutation results. Never replay a movement automatically.
+
+F33 [P2 · SRP / duplication] Five hooks independently implement variants of polling
+Evidence: frontend/src/hooks/useDesks.js, useDeskHistory.js, useGroupOperations.js, useCleaningSchedules.js, useSavedResource.js; frontend/src/api/cleaning.js
+Each reimplements cancellation, timers, loading and stale data. Cleaning Promise.all couples settings, schedules and history so one failure disables the editor. The history view already handles its two resources independently. Share the primitive for scheduling and cancellation, and make freshness/error policy explicit per resource, especially for warning heartbeats.
+
+F34 [P2 · SRP / duplication] RecoveryPanel couples rendering, routing, form submission and multiple types of evidence
+Evidence: frontend/src/components/RecoveryPanel.jsx (ReviewForm, RecoveryPanel); frontend/src/components/CleaningRunHistory.jsx; frontend/src/components/GroupOperations.jsx
+Display strings select backend routes, parallel arrays associate tabs with paths, and components repeat per-desk operation evidence. Extract typed/API functions, one shared evidence view and separate review form/list state. Keep the prominent live warning panel independent from historical evidence views.
+
+F35 [P2 · source] Recovery history and cancellation capabilities are uneven across API and UI
+Evidence: DeskSystemPROJECT/review_api.py (get_review_records); Data/review_repository.py:527; frontend/src/components/RecoveryPanel.jsx; frontend/src/components/CleaningRunHistory.jsx; DeskSystemPROJECT/cleaning_schedules_api.py (cancel_cleaning_run)
+The review log shows the most recent 50 records with no navigation to older rows. Group/incident history advertises a next page whenever exactly limit rows return, including on the last full page. Run cancellation during the cleaning window is API-only, while the UI points to cancelling a current warning. Document API-only capabilities and decide whether operators need them in the dashboard. Test exact page-size boundaries and cancellation between phases.
+
+F36 [P2 · source] Configuration and the Pico indicator describe different runtime setups
+Evidence: pico-firmware/pico-firmware.cpp (check_backend); pico-firmware/README.md:60; run.py (main); DeskSystemPROJECT/config.py; .env.example
+Firmware hardcodes port 8085, while the normal launcher binds 8080 on loopback. Running the separate indicator demo as a second backend is especially problematic with the same database. The environment template omits DESK_PICO_PORT and CLEANING_SCHEDULER_ENABLED. Document/configure one operating topology, keeping USB warning and Wi-Fi indication independent. Test the intended health target and verify on hardware.
+
+F37 [P2 · source] Firmware protocol behavior is difficult to test separately from GPIO and Wi-Fi
+Evidence: pico-firmware/pico-firmware.cpp (handleWarningCommand, updateWarning, main); DeskSystemPROJECT/server.py:63,79,107; Tests/test_group_operations.py
+Firmware mixes command parsing, button latch, LED/buzzer output, timers and network health in one translation unit with global state. Backend tests emulate serial exchanges but do not compile or exercise the firmware handler. Extract a small testable warning state machine. Check the same transcripts on both sides and retain on-board validation of short presses, polarity, final sampling, timeout and disconnect.
+
+F54 [P2 · source] Freshness and eligibility shown by dashboard controls can disagree with the backend
+Evidence: frontend/src/components/DeskDashboard.jsx (ready, reserved); frontend/src/components/DeskDetails.jsx; frontend/src/components/GroupHeightControl.jsx; Domain/group_operations.py:435
+A successful empty group feed counts as ready even when backend recovery has disabled creation. During dispatch/monitoring a reserved desk can open details with a single-height form, leading to a predictable 409. The schedule editor also offers live IDs while the server requires saved identities. Expose action-specific availability and reasons to the UI while retaining final server checks.
+
+### Tests, maintenance and the upstream boundary
+
+F38 [P2 · verified] The documented standard test path omits or fails to collect tests
+Evidence: requirements.txt; README.md:37; Tests/conftest.py:8; Tests/test_s6_2_persistence.py:13; Tests/S2_test_desk_repository.py; Tests/S2_test_desk_api_control.py
+pytest is imported unconditionally but absent from the dependency list. unittest misses pytest functions. Neither default discovery pattern includes S2_test_*; the older files use top-level Data imports, and one expects low-level height validation the current transport does not implement. Compare individual assertions, port any unique coverage, retire superseded ones, and declare one tested command with dev dependencies.
+
+F39 [P1 · verified] The PostgreSQL test fixture fails on its second run
+Evidence: Tests/conftest.py:33,42,62; database/005_review_workflow.sql
+The schema reset omits review_records and later reapplies its CREATE TABLE. Per-test cleanup also omits several schedule/review tables, permitting unrelated state to carry across tests. Use a disposable schema/database lifecycle that covers every migration and fixture. Run the DB suite twice on the same disposable target and verify isolation.
+
+F40 [P1 · source] Tests advertised as isolated can inherit a developer’s database or run on import
+Evidence: Tests/test_live_integration.py:49; run.py (main); Tests/check_s5_2_db.py:20; README.md:48
+The launcher integration test clears only DESK_API_KEY. An inherited DATABASE_URL enables the collector and startup recovery, and inherited scheduler/Pico settings can start workers. The separate cleaning smoke script uses DATABASE_URL at import time and creates enabled schedules on a fixed desk ID. Isolate child settings by default, use dedicated fixtures/identities and an explicit main entry point. Verify an unrelated database/board setting is never used.
+
+F41 [P2 · source] The test suite lacks coverage at the boundaries where failures were found
+Evidence: Tests/test_s6_6_acceptance.py:47; Tests/test_s5_2.py; Tests/test_group_dashboard.py; frontend/src/api/desks.test.js; frontend/src/utils/deskStatus.test.js; frontend/package.json
+Acceptance tests stub the review repository, and dashboard-named Python tests exercise HTTP, not React. The 18 JS tests do not mount forms, dialogs or warnings. No checked-in CI workflow was found. Add narrow regression coverage for review HTTP + SQL, schedule-claim/edit races, shutdown, physical protocol contracts, warning visibility, stale data, command outcome feedback and chart gaps. Automate deterministic checks with separate opt-in integrations.
+
+F42 [P2 · source] Dependency and startup checks are not reproducible
+Evidence: requirements.txt; run.py (check_setup); frontend/package.json; SETUP.md
+Core Python dependencies are largely unbounded, Pydantic v2 APIs are used through an indirect dependency, and httpx is a test dependency mixed with runtime dependencies. The launcher probes only fastapi and uvicorn although importing the backend also needs serial and psycopg2. Split runtime/dev requirements, declare tested versions, verify meaningful imports, and use the frontend lockfile for repeatable builds. The installed TestClient also issued an httpx deprecation warning during the suite.
+
+F43 [P3 · source] There are identifiable cleanup candidates with different compatibility costs
+Evidence: package-lock.json; .gitignore; DeskSystemPROJECT/DeskSystemPROJECT.pyproj; Data/cleaning_schedule_repository.py:114; frontend/src/api/desks.js (getDesk, getHealth); frontend/src/components/HeightControl.jsx:55
+The root npm lock has no packages or root package.json. Python cache ignores repeat at the end of a mostly Visual Studio template. The VS project enumerates only the CLI entry point. schedule_has_active_run has no in-tree callers, whereas the JS wrappers appear in tests/docs but have no production UI callers. Confirm supported IDE and external use before pruning. Two pending labels contain a literal replacement character. Remove demonstrable leftovers and fix the strings.
+
+F44 [P3 · source] Comments and duplicated UI prose describe earlier implementations
+Evidence: Domain/group_operations.py (module header); Data/cleaning_schedule_repository.py:386; frontend/src/components/CleaningRunHistory.jsx; frontend/src/components/DeskDetails.jsx; frontend/src/components/HeightControl.jsx
+Headers and unavailable-history copy still describe persisted operations as memory-only. Desk details emphasize status/anti-collision while other fault flags can block movement. Height copy hardcodes a range alongside shared constants. Keep rationale for safety decisions, replace stale sprint narration, and derive labels from actual capability and fault data.
+
+F45 [P2 · upstream boundary] Simulator reads and saves have weaker snapshot guarantees than their names imply
+Evidence: wifi2ble-box-simulator/simulator/desk.py:124; simulator/desk_manager.py:193,211 (inside submodule); DeskSystemPROJECT/dev_simulator.py
+get_data returns the live nested dict/list objects after releasing the lock. A caller can serialize a mixture of updates. Saving overwrites the state file directly. A partial write can leave unusable JSON on next startup. Keep adapter contract tests and isolated stable mode. Handle an upstream fix or pin update separately from first-party cleanup.
+
+F46 [P2 · upstream boundary] Simulator behavior differs from two natural API assumptions
+Evidence: wifi2ble-box-simulator/simulator/simple_rest_server.py (do_GET); simulator/desk.py:62,75; simulator/main.py:30 (inside submodule)
+The category handler treats an empty list as a missing category. Collision recovery requires a subsequent successful movement update, while first-party preflight refuses a currently faulted desk. In a no-user-simulation session a collision can therefore persist without external intervention. The upstream server also handles HTTP serially. Document these limits, characterize with fixtures, and preserve the first-party fault interlock.
+
+F47 [P2 · upstream boundary] Simulator credentials and logs are local-demo material
+Evidence: wifi2ble-box-simulator/config/; wifi2ble-box-simulator/simulator/simple_rest_server.py (do_GET, do_PUT); run.py (read_api_key, print_output)
+The upstream checkout ships a sample credential set and TLS key material. Its protocol includes the key in the URL and its own logger records request paths. The launcher redacts the selected key only in its combined output. Keep credentials out of logs at source where possible, treat fixtures as demo-only, and document independent credentials/certificates for any shared installation.
+
+## Markdown inventory and proposed disposition
+
+Review all 17 first-party files and the upstream README individually. Archive means preserve the historical record and its date. Merge means transfer unique material and repair links before removing a superseded file.
+
+README.md — Keep and shorten
+The entry point is useful. It labels the frontend as an S3-4 interface, duplicates setup/CLI commands, omits major feature guides, and recommends unittest plus build while omitting frontend tests. Its live-test isolation claim is unsafe with inherited settings. Link to one tested quick start and current verification guide.
+
+SETUP.md — Keep as the canonical local setup
+The launcher, ports, manual commands and no-DB live dashboard are useful. Explain dependencies for control/history/review, the single-owner constraint, actual feature switches and Pico wiring guide. Move repeated CLI/demo instructions here only if this is their chosen home.
+
+database/SETUP.md — Rewrite the schema section first
+Lines 44–60 instruct applying 001 only and skipping the step if its tables exist. Include 001–005, previously applied versions, verification on an upgraded installation, and a disposable test database. Keep its pgAdmin-specific instructions.
+
+frontend/README.md — Keep as a dashboard guide
+The hook integration tutorial describes an earlier handoff. App already consumes useDesks. Its field list omits health/fault flags and it barely covers recovery, cleaning or offline history. Keep the stable-demo and warning-visibility guidance, link setup and the actual API contract, and remove obsolete wiring instructions.
+
+pico-firmware/README.md — Keep as the hardware authority
+Pinout, polarity, flash, USB release and manual checks are unique. Explain the deliberate distinction between the 8085 LAN health example and 8080 loopback launcher, one backend owner, and what the green indicator verifies. Retain hardware verification steps.
+
+docs/backend-api-contract.md — Keep an API index and behavioral contracts
+The live response examples at lines 23–99 omit fields returned by format_desk. A command example uses pending, which the current workflow does not write. Group and cleaning coverage is fragmented, and the history setup section lists only 001–002. Link live OpenAPI for typed routes and keep intentional error, stale-data and uncertain-command semantics. Normalize invalid UTF-8 near line 301.
+
+docs/database-schema.md — Rewrite as the logical schema reference
+It documents the four original tables and repeats the inadequate 001-only installation. Describe cleaning, per-operation desk results, incidents, reviews, constraints and which links can be absent. Keep interpretation and relationships, link setup and SQL as the authority.
+
+docs/desk-data-contract.md — Keep
+This is the simulator-to-Python contract with signed speed, simulator-relative error times, field validation and a distinct frontend projection. Remove dated handoff assignments if no longer useful. Keep both examples and their paths or update the test fixture that reads docs/examples/desk-internal-record.json.
+
+docs/group-operations.md — Keep as the operations authority
+It documents final Pico release, pre-dispatch cancellation, single-process limits, persisted results and retry semantics. Consolidate duplicated persistence sections here, cross-link cleaning/review, and distinguish a manual dashboard-only demo from scheduled movements that always add the Pico.
+
+docs/s5-2-cleaning.md — Replace the sprint handoff with a cleaning guide
+It claims group results exist only in memory after restart, tells readers to coordinate a future schema already in 004, and uses a nonexistent root tests directory at line 48. Preserve occurrence claims, DST, disabling versus cancelling, and both warnings. Incorporate later review behavior and current setup.
+
+docs/s6-1-fault-handling.md — Keep the unique fault and outcome rules, merge overlapping sections
+The distinction between active flags, old simulator errors, uncertain readings and completion is important. The persistence and recovery sections duplicate the group/persistence guides. Retain one fault classification reference and cross-link the rest.
+
+docs/s6-2-persistence.md — Merge technical content, archive the dated evidence
+Operation fields, intent-before-send, incidents and restart behavior repeat the group guide and migrations. Its historical test counts are sprint evidence. Preserve provenance and any unique result-recovery examples before retiring the standalone handoff.
+
+docs/s6-3-review-workflow.md — Keep and correct
+The blocker rules, strict mode and distinction between acknowledgement and resolution are unique. Line 72 names two missing test files. The concurrency section should identify which writers actually use the lock and where a fresh check occurs. Link real coverage and its gaps.
+
+docs/simulator-database-demo.md — Merge unless the team uses it as a distinct demo script
+It repeats provisioning and CLI commands from three other guides, applies only 001, and describes manual stabilization even though the launcher has stable mode. Keep a short demo sequence with expected observable results if needed for a presentation.
+
+docs/sprint2-workflow.md — Merge or rename as the CLI reference
+Earlier sections say 2000 mm is accepted/clamped and list only accepted/failed. The appended S4-3 section correctly says out-of-range is refused and unknown is possible. Preserve the current exit codes, partial sync, --wait and examples. Normalize invalid UTF-8 near line 98.
+
+docs/sprint6-6-run-record.md — Archive as a dated test record
+It accurately identifies its environment, stubs and skipped checks. Do not use its historical counts or failed build setup as current project status. Preserve the record for course evidence and link a separate current verification procedure.
+
+docs/sprint6-6-verification.md — Keep as acceptance procedure, refresh its evidence map
+The hardware checklist and separation of mock/real verification are valuable. The optional movement test starts its own isolated HTTP server. The text cites review API tests without identifying a real HTTP + database regression. Add repeat-run schema coverage and keep historical results in the dated record.
+
+wifi2ble-box-simulator/README.md — Keep upstream-owned
+Useful reference for the upstream protocol, simulator options, state and HTTPS mode. Link to it from first-party docs and document observed integration differences locally. Manage an upstream revision separately.
+
+## Refactoring order
+
+1. Reproduce the verified failures, make the dependency install and isolated test setup repeatable, and correct the database quick start. Capture the HTTP, CLI and SQL contracts used by the dashboard and legacy data.
+2. Fix the incorrect review response, cleaning cancellation inconsistency and loss of fault feedback. Cover each through its normal entry point. Treat CLI coordination, shutdown and schedule-claim consistency as separate correctness changes with deterministic interleaving tests.
+3. Establish ownership of movement and review decisions. Extract the group transition logic, persistence projection, hardware transport and application startup in small changes. Keep warning timing and database transaction boundaries observable.
+4. Address history volume, polling and frontend contract drift with measurements and focused UI tests. Make deployment/retargeting decisions explicitly. Consolidate docs once their executable examples and links can be verified.
+5. Retire confirmed redundant files only after migrating unique behavior, evidence and inbound references. Keep simulator changes separately reviewable.
+
+## Copy-ready refactoring prompt
+
+Use the attached Desk System refactoring brief as the backlog. Recheck its findings against the current checkout and record which are still present. Implement the fixes in the order above, starting with failing regression tests for F01, F39, F06, F48 and the schedule-claim race in F03. Work in small reviewable changes. For each change report the finding IDs, affected entry points, observed behavior before and after, and checks run.
+
+Preserve the CLI and launcher, API field names/status codes except documented bug corrections, offline history, Pico USB protocol, dashboard warning visibility, scheduled raise and return, historical rows and all five existing migration paths. Preserve the one-command-per-desk guarantee, final physical button check where required, cancellation boundary, fail-closed behavior and distinction between accepted, reached and unknown. Keep transaction locks or equivalent guarantees across concurrency changes. A replaceable fake clock, serial port and simulator must be sufficient for automated behavior checks. Use only isolated fixtures for movement and destructive database tests.
+
+Separate behavior-preserving moves from deliberate policy or API changes. For items marked “decision,” document the existing behavior and obtain a product/deployment choice when compatibility would change. Keep the single-process local deployment viable. Introduce small interfaces only where an actual consumer benefits. Use forward-compatible migrations for data changes, including existing installations with legacy values. Start the database suite from both a fresh and a previously used disposable target, run the isolated simulator check, frontend tests and production build, and verify the specific changed UI interactions. Report hardware checks separately when a board is available.
+
+Use the Markdown inventory below the findings to consolidate guides, update inbound links, preserve unique course evidence and test-fixture examples, and verify every runnable example. Keep first-party work separate from any proposed change to the pinned simulator. Finish with resolved/deferred finding IDs, reasons for deferrals, test results and any remaining operating assumptions.

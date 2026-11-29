@@ -1,16 +1,6 @@
-import { getJson } from './desks.js';
+import { getJson } from './http.js';
 
 const path = '/api/cleaning-schedules';
-
-export async function getCleaningSchedules(signal) {
-  // these reads are independent so they can run together
-  const [settings, schedules, history] = await Promise.all([
-    getJson(`${path}/settings`, { signal }),
-    getJson(path, { signal }),
-    getJson(`${path}/runs`, { signal }),
-  ]);
-  return { ...settings, schedules, runs: history.runs };
-}
 
 export function saveCleaningSchedule(id, schedule) {
   // a new schedule has no id yet

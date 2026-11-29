@@ -13,7 +13,7 @@ import StateBadge from './StateBadge';
 import DeskHistory from './DeskHistory';
 import HeightControl from './HeightControl';
 
-export default function DeskDetails({ deskId, desk, lastUpdated, onClose }) {
+export default function DeskDetails({ deskId, desk, lastUpdated, onClose, unavailable }) {
   const dialogRef = useRef(null);
 
   // Open as a modal as soon as the component appears. Closing the dialog through
@@ -79,7 +79,6 @@ export default function DeskDetails({ deskId, desk, lastUpdated, onClose }) {
               </div>
             </dl>
 
-            {hasError(desk) ? <p>Movement unavailable while the desk reports a problem.</p> : <HeightControl key={deskId} desk={desk} />}
 
             <h3>Recent errors</h3>
             {desk.last_errors.length === 0 ? (
@@ -104,8 +103,7 @@ export default function DeskDetails({ deskId, desk, lastUpdated, onClose }) {
             )}
             <p className="desk-dialog__note">
               This is a history list from the simulator, and its times are the simulator's own
-              seconds, not clock times. Whether the desk has a problem now is shown by Status
-              and Anti-collision above.
+              seconds, not clock times. The desk badge reflects the current status and fault flags.
             </p>
             {lastUpdated && (
               <p className="desk-dialog__note">Data updated at {lastUpdated.toLocaleTimeString()}.</p>
@@ -117,6 +115,8 @@ export default function DeskDetails({ deskId, desk, lastUpdated, onClose }) {
             connection to the backend was lost. They will appear here again when the desk reports in.
           </p>
         )}
+        <HeightControl key={deskId} desk={desk} unavailable={!desk ? 'Waiting for a live desk reading.'
+          : hasError(desk) ? 'Movement unavailable while the desk reports a fault or uncertain state.' : unavailable} />
         <DeskHistory key={deskId} deskId={deskId} deskName={desk?.name || deskId} />
       </div>
     </dialog>

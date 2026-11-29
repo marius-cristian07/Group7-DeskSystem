@@ -96,7 +96,7 @@ class WorkflowTests(unittest.TestCase):
         self.readings.save_desk.assert_not_called()
 
     def test_unavailable_database_prevents_movement(self):
-        self.connect.side_effect = DatabaseError("offline")
+        self.commands.save_desk_identity.side_effect = DatabaseError("offline")
         with self.assertRaisesRegex(WorkflowError, "Nothing was sent"):
             self.workflow.request_height("desk-1", 900)
         self.api.set_desk_height.assert_not_called()

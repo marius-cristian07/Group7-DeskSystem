@@ -1,17 +1,19 @@
 """HTTP API for S5-2 schedules and cancellation of individual cleaning runs."""
 
-import os
 from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
 
+from .read_models import Schedule, ListedSchedule, CleaningHistory
 from .Data import cleaning_schedule_repository as repository
 from .Data.cleaning_schedule_repository import ScheduleBusyError, ScheduleConflictError
 from .Data.database import DatabaseError
-from .Data.desk_command_repository import desk_exists
-from .Domain.group_operations import GroupOperationError
+from .Data.desk_command_repository import missing_desk_ids
+from .Domain.desk_workflow import MIN_HEIGHT_MM, MAX_HEIGHT_MM, validate_movement, WorkflowError
+from .Domain.group_operations import GroupOperationSettings
+from .Domain.cleaning_run import CleaningRunError, cancel_run
 from .Domain.cleaning_schedule_timing import next_occurrence
 from .group_operations_api import get_group_service, GroupOperationResponse
 
@@ -20,12 +22,12 @@ router = APIRouter(prefix="/api/cleaning-schedules", tags=["cleaning schedules"]
 
 class ScheduleCreate(BaseModel):
     name: str = Field(min_length=1)
-    cleaning_height_mm: int = Field(ge=680, le=1320)
-    return_height_mm: int = Field(ge=680, le=1320)
+    cleaning_height_mm: int = Field(strict=True, ge=MIN_HEIGHT_MM, le=MAX_HEIGHT_MM)
+    return_height_mm: int = Field(strict=True, ge=MIN_HEIGHT_MM, le=MAX_HEIGHT_MM)
     start_time: time
     end_time: time
     timezone: str = "Europe/Copenhagen"
-    desk_ids: list[str] = Field(min_length=1)
+    desk_ids: list[str] = Field(min_length=1, max_length=GroupOperationSettings.max_desks)
     # keep the current setting when an older client leaves this out
     is_enabled: bool | None = None
 
@@ -43,25 +45,28 @@ class ScheduleCreate(BaseModel):
             raise ValueError("Only Europe/Copenhagen is supported")
         if len(self.desk_ids) != len(set(self.desk_ids)):
             raise ValueError("Duplicate desk IDs are not allowed")
-        if any(not desk_id.strip() for desk_id in self.desk_ids):
-            raise ValueError("Desk IDs cannot be empty")
+        for desk_id in self.desk_ids:
+            try:
+                validate_movement(desk_id, self.cleaning_height_mm)
+            except WorkflowError as error:
+                raise ValueError(str(error)) from None
         return self
 
 
 def _check_desks(desk_ids):
-    for desk_id in desk_ids:
-        if not desk_exists(desk_id):
-            raise HTTPException(status_code=422, detail=f"Desk {desk_id} does not exist")
+    missing = missing_desk_ids(desk_ids)
+    if missing:
+        raise HTTPException(422, f"Unknown saved desk IDs: {', '.join(missing)}")
 
 
-@router.get("")
+@router.get("", response_model=list[ListedSchedule])
 def get_all_schedules():
     try:
         now = datetime.now(timezone.utc)
         result = []
+        dates = repository.claimed_occurrence_dates(now.astimezone(ZoneInfo("Europe/Copenhagen")).date())
         for schedule in repository.list_schedules():
-            today = now.astimezone(ZoneInfo(schedule["timezone"])).date()
-            claimed = repository.claimed_occurrence_dates(schedule["schedule_id"], today)
+            claimed = dates.get(schedule["schedule_id"], set())
             result.append({**schedule, "next_occurrence": next_occurrence(schedule, claimed, now)})
         return result
     except DatabaseError:
@@ -69,39 +74,47 @@ def get_all_schedules():
 
 
 @router.get("/settings")
-def get_cleaning_settings():
+def get_cleaning_settings(request: Request):
     return {
         "timezone": "Europe/Copenhagen",
-        "height_limits_mm": {"min": 680, "max": 1320},
-        "scheduler_enabled": os.environ.get("CLEANING_SCHEDULER_ENABLED", "0") == "1",
+        "height_limits_mm": {"min": MIN_HEIGHT_MM, "max": MAX_HEIGHT_MM},
+        "max_desks": GroupOperationSettings.max_desks,
+        "scheduler_enabled": getattr(request.app.state, "scheduler_status", "paused") == "running",
+        "scheduler_configured": getattr(request.app.state, "scheduler_configured", False),
+        "scheduler_status": getattr(request.app.state, "scheduler_status", "paused"),
     }
 
 
-@router.get("/runs")
-def get_cleaning_runs(group_service=Depends(get_group_service)):
+@router.get("/runs", response_model=CleaningHistory)
+def get_cleaning_runs(limit: int | None = Query(default=None, ge=1, le=200),
+                      offset: int = Query(default=0, ge=0), active: bool | None = None, group_service=Depends(get_group_service)):
     try:
-        runs = repository.list_cleaning_runs()
+        runs = repository.list_cleaning_runs(limit + 1 if limit else None, offset, active)
+        more = limit is not None and len(runs) > limit
+        runs = runs[:limit]
     except DatabaseError:
         raise HTTPException(503, "Database is unavailable") from None
+    phases = (("raise", "raise_operation_id"), ("return", "return_operation_id"))
+    linked = group_service.linked_views({run[key] for run in runs for _, key in phases if run.get(key)})
     for run in runs:
         run["operations"] = []
         # use the same operation results as the group movement screen
-        for phase, key in (("raise", "raise_operation_id"), ("return", "return_operation_id")):
+        for phase, key in phases:
             operation_id = run.get(key)
             if not operation_id:
                 continue
-            try:
-                operation = GroupOperationResponse.from_view(group_service.get(operation_id)).model_dump()
+            if operation_id in linked:
+                operation = GroupOperationResponse.from_view(linked[operation_id]).model_dump()
                 run["operations"].append({**operation, "phase": phase})
-            except GroupOperationError as error:
+            else:
                 run["operations"].append({
                     "operation_id": operation_id, "phase": phase, "state": "unavailable",
-                    "message": str(error), "desks": [],
+                    "message": "Linked operation details are unavailable.", "desks": [],
                 })
-    return {"runs": runs}
+    return {"runs": runs, "next_offset": offset + limit if more else None}
 
 
-@router.get("/{schedule_id}")
+@router.get("/{schedule_id}", response_model=Schedule)
 def get_schedule(schedule_id: int):
     try:
         result = repository.get_schedule(schedule_id)
@@ -174,33 +187,8 @@ def disable_schedule(schedule_id: int):
 def cancel_cleaning_run(run_id: int, group_service=Depends(get_group_service)):
     """Cancel a run. A dispatched S5-1 movement cannot be stopped by this endpoint."""
     try:
-        run = repository.get_cleaning_run(run_id)
-        if run is None:
-            raise HTTPException(404, "Cleaning run not found")
-        status = run["status"]
-        if status == "cancelled":
-            return {"run_id": run_id, "status": "cancelled"}
-
-        if status in ("raising", "returning"):
-            operation_id = (run["raise_operation_id"] if status == "raising"
-                            else run["return_operation_id"])
-            if not operation_id:
-                raise HTTPException(409, "Operation is not yet linked; cancellation is unsafe")
-            try:
-                operation = group_service.cancel(operation_id)
-            except GroupOperationError as error:
-                raise HTTPException(409, str(error)) from None
-            if operation.state != "cancelled":
-                raise HTTPException(409, "Movement was not cancelled")
-        elif status not in ("scheduled", "cleaning"):
-            raise HTTPException(409, f"Cannot cancel a run in state {status}")
-
-        if not repository.set_run_status(run_id, status, "cancelled"):
-            raise HTTPException(409, "Run changed concurrently; check its current state")
-        return {
-            "run_id": run_id,
-            "status": "cancelled",
-            "message": "No automatic return will occur. Inspect desk positions if already raised.",
-        }
+        return cancel_run(run_id, group_service, repository)
+    except CleaningRunError as error:
+        raise HTTPException(error.status, str(error)) from None
     except DatabaseError:
         raise HTTPException(503, "Database is unavailable") from None

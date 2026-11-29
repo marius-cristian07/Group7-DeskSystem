@@ -6,6 +6,7 @@
 // This hook is independent of useDesks. A history failure never touches the live desk list.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { pollResource } from './pollResource';
 import { getDeskCommands, getDeskReadings } from '../api/history';
 import {
   COMMANDS_LIMIT,
@@ -95,9 +96,6 @@ export function useDeskHistory(deskId, rangeId) {
   const reload = useRef(() => Promise.resolve());
 
   useEffect(() => {
-    const controller = new AbortController();
-    const options = { signal: controller.signal };
-    let loadingNow = false;
 
     // Start from "loading" whenever the desk or the range changes.
     setState((previous) => (previous.key === key ? previous : { key, readings: LOADING, commands: LOADING }));
@@ -105,13 +103,13 @@ export function useDeskHistory(deskId, rangeId) {
     // Each result is written only if this effect run is still the current one. When the
     // desk or range changes, cleanup aborts the old requests and this check ignores
     // any answer that was already on its way.
-    const report = async (name, loader) => {
+    const report = async (name, loader, signal) => {
       try {
         const result = await loader();
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         setState((previous) => (previous.key === key ? { ...previous, [name]: result } : previous));
       } catch (error) {
-        if (error.name === 'AbortError' || controller.signal.aborted) return;
+        if (error.name === 'AbortError' || signal.aborted) return;
         setState((previous) => {
           if (previous.key !== key) return previous;
           const shown = previous[name];
@@ -124,28 +122,17 @@ export function useDeskHistory(deskId, rangeId) {
       }
     };
 
-    const load = async () => {
-      // A slow request must not pile up behind the timer.
-      if (loadingNow) return;
-      loadingNow = true;
+    const poll = pollResource(async signal => {
+      const options = { signal };
       const now = new Date();
-      try {
-        await Promise.all([
-          report('readings', () => loadReadings(deskId, rangeId, now, options)),
-          report('commands', () => loadCommands(deskId, rangeId, now, options)),
-        ]);
-      } finally {
-        loadingNow = false;
-      }
-    };
-
-    reload.current = load;
-    void load();
-    const timer = setInterval(() => { void load(); }, REFRESH_INTERVAL_MS);
-
+      await Promise.all([
+        report('readings', () => loadReadings(deskId, rangeId, now, options), signal),
+        report('commands', () => loadCommands(deskId, rangeId, now, options), signal),
+      ]);
+    }, REFRESH_INTERVAL_MS);
+    reload.current = poll.refresh;
     return () => {
-      controller.abort();
-      clearInterval(timer);
+      poll.stop();
       reload.current = () => Promise.resolve();
     };
   }, [deskId, rangeId, key]);

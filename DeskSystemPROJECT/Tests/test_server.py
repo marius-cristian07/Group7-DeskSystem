@@ -47,7 +47,9 @@ class ServerTests(unittest.TestCase):
         }
         with patch.dict(os.environ, settings), patch(
             "DeskSystemPROJECT.server.DeskWorkflow", Workflow
-        ), TestClient(app):
+        ), patch("DeskSystemPROJECT.server.acquire_backend_owner"), patch(
+            "DeskSystemPROJECT.server.group_operation_repository.mark_interrupted_operations", return_value=[]
+        ), patch("DeskSystemPROJECT.server.mark_interrupted_runs"), TestClient(app):
             self.assertTrue(collected_twice.wait(timeout=1))
 
     def test_list_and_detail_keep_the_frontend_contract(self):

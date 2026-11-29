@@ -1,4 +1,4 @@
-import { getJson } from './desks.js';
+import { getJson } from './http.js';
 
 const path = '/api/group-operations';
 

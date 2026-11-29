@@ -1,5 +1,6 @@
 """Persistent storage for group operations and desk results."""
 
+from ..Domain.group_states import ACTIVE_STATES as _ACTIVE
 from .database import transaction
 from .review_repository import lock_review_state
 
@@ -32,14 +33,6 @@ _DESK_COLUMNS = (
     "fault_codes",
     "at_target",
 )
-
-_ACTIVE = (
-    "pending_warning",
-    "countdown",
-    "dispatching",
-    "monitoring",
-)
-
 
 def _upsert_operation(cursor, operation):
     names = ", ".join(_OPERATION_COLUMNS)
@@ -164,6 +157,12 @@ def load_operation(operation_id):
         found = _with_desks(cursor, _rows(cursor))
 
     return found[0] if found else None
+
+
+def load_operations(operation_ids):
+    with transaction() as cursor:
+        cursor.execute("SELECT * FROM group_operations WHERE operation_id = ANY(%s)", (list(operation_ids),))
+        return _with_desks(cursor, _rows(cursor))
 
 
 def list_operations(limit, offset):

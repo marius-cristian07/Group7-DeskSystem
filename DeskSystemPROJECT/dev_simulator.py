@@ -5,12 +5,21 @@
 """Run the external simulator without changing its source files."""
 
 from contextlib import chdir
+import logging
+import re
 import runpy
 import shutil
 import signal
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+def redact_simulator_log(record):
+    message = re.sub(r"(/api/[^/ ]+/)[^/\s]+", r"\1[redacted]", record.getMessage())
+    record.msg = re.sub(r"(Unauthorized API key: ).*", r"\1[redacted]", message)
+    record.args = ()
+    return True
 
 
 def main():
@@ -22,6 +31,10 @@ def main():
     # The launcher sets the working directory to the simulator checkout.
     simulator = Path.cwd() / "simulator"
     sys.path.insert(0, str(simulator))
+    # Redact every credential in application and HTTP access logs before output.
+    from simple_rest_server import SimpleRESTServer
+    logging.getLogger("simple_rest_server").addFilter(redact_simulator_log)
+    SimpleRESTServer.log_message = lambda self, fmt, *args: logging.getLogger("simple_rest_server").info(fmt, *args)
     # Run the simulator as a script so its normal startup and cleanup still apply.
     entry = str(simulator / "main.py")
     if "--stable-simulator" in sys.argv:

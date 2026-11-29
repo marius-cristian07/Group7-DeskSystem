@@ -1,27 +1,24 @@
-// Poll each saved data source independently. Changing pages cancels the old request.
 import { useEffect, useState } from 'react';
-import { getJson } from '../api/desks';
+import { getJson } from '../api/http';
+import { pollResource } from './pollResource';
 
-export function useSavedResource(path, revision = 0) {
+// Each path has one outstanding read. A changed path or an unmount cancels it.
+export function useSavedResource(path, revision = 0, interval = 10000, timeout = 8000) {
   const [state, setState] = useState({});
   useEffect(() => {
     if (!path) return;
-    const controller = new AbortController();
-    let timer;
-    async function load() {
+    async function load(lifetime) {
       try {
-        const data = await getJson(path, {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-        });
-        if (!controller.signal.aborted) setState({ path, data });
+        const signal = AbortSignal.any([lifetime, AbortSignal.timeout(timeout)]);
+        const data = await getJson(path, { signal, cache: 'no-store' });
+        if (!lifetime.aborted) setState({ path, data, updated: new Date() });
       } catch (error) {
-        if (!controller.signal.aborted) setState({ path, error: error.message });
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(load, 10000);
+        if (!lifetime.aborted) setState(previous => ({
+          ...(previous.path === path ? previous : {}), path, error: error.message,
+        }));
       }
     }
-    load();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [path, revision]);
+    return pollResource(load, interval).stop;
+  }, [path, revision, interval, timeout]);
   return state.path === path ? state : {};
 }

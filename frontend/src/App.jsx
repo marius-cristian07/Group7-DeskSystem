@@ -40,7 +40,7 @@ export default function App() {
       ) : null}
       <DeskDashboard catalogue={catalogue} desks={desks} lastUpdated={lastUpdated} liveError={error} />
       <RecoveryPanel catalogue={catalogue.data?.desks} liveError={error} lastUpdated={lastUpdated} desks={desks} runs={cleaning.data?.runs} />
-      <CleaningSchedules feed={cleaning} desks={desks} desksUnavailable={Boolean(error) || !lastUpdated} />
+      <CleaningSchedules feed={cleaning} desks={catalogue.data?.desks || []} desksUnavailable={Boolean(catalogue.error) || !catalogue.data} />
     </main>
   );
 }

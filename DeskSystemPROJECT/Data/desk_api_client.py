@@ -13,6 +13,7 @@ Purpose   : KAN-11 Created a method to set the desk height
 """
 
 import json
+from datetime import datetime, timezone
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -141,7 +142,10 @@ def get_desk(base_url, api_key, desk_id, timeout=5):
     """Retrieve one current desk record through the simulator API."""
 
     url = _desk_url(base_url, api_key, desk_id)
-    return validate_desk(get_json(url, timeout), desk_id)
+    observed_at = datetime.now(timezone.utc)
+    record = validate_desk(get_json(url, timeout), desk_id)
+    record["observed_at"] = observed_at
+    return record
 
 
 def put_json(url, payload, timeout=5):

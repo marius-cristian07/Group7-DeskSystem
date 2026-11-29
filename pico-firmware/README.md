@@ -57,19 +57,19 @@ Enter your 2.4 GHz Wi-Fi name and password in `wifi_credentials.h`. Set
 of its Wi-Fi adapter and enter it without a protocol, port, or path. Git ignores
 the filled-in file.
 
-## Start the backend
+## Start the Wi-Fi liveness indicator
 
-From the repository root, run the following in PowerShell. Skip the first
-command if `.venv` already exists.
+Start the application on loopback with `python run.py` as described in [setup](../SETUP.md).
+In another terminal on the same machine, bind the health listener to the computer's LAN address.
+Replace the example address with the one configured as `BACKEND_IP`.
 
 ```powershell
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn DeskSystemPROJECT.server:app --host 0.0.0.0 --port 8085
+python -m uvicorn DeskSystemPROJECT.indicator:app --host 192.168.1.20 --port 8085
 ```
 
-Keep the terminal open. Visit `http://<BACKEND_IP>:8085/api/health` using the
-address you configured. The expected response is `{"status":"ok"}`.
+The listener serves only `GET /api/health`. It checks the running backend on loopback port 8080
+and returns 503 while that backend is unavailable. The green LED indicates HTTP liveness.
+USB warnings and the final physical button check operate independently.
 
 ## Build and flash
 
@@ -82,5 +82,5 @@ for **Pico W**. Hold BOOTSEL while plugging the Pico into USB, then copy
 1. With the backend running, wait for the green LED to stay on.
 2. Stop the backend with Ctrl+C. Wait for the next request to fail and check
    that the LED starts blinking. A request timeout can delay the change.
-3. Restart the backend on port 8085. Check that the LED stays on again without
+3. Restart the local backend on port 8080. Check that the LED stays on again without
    restarting the Pico.

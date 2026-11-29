@@ -39,25 +39,21 @@ For bash/zsh:
 export DATABASE_URL='postgresql://USERNAME:PASSWORD@127.0.0.1:5432/group7_desksystem'
 ```
 
-The backend uses `DATABASE_URL` for automatic history collection, and the CLI uses it for `sync` and `move`. `show` only needs the simulator API key. The application does not load `.env` files automatically. Avoid pasting a real URL into screenshots, issues, or chat.
+The backend uses `DATABASE_URL` for automatic history collection, and the CLI uses it for `sync`. CLI `move` sends its request to the loopback backend, which uses its own database configuration. `show` only needs the simulator API key. The application does not load `.env` files automatically. Avoid pasting a real URL into screenshots, issues, or chat.
 
 ## 3. Apply the schema
 
-The schema is in [`database/001_initial_schema.sql`](001_initial_schema.sql). Apply it to a new `group7_desksystem` database once. If its tables already exist, skip this step.
+From the repository root, activate the Python environment and run the migration command for both new and existing installations.
 
-1. Open **group7_desksystem → Query Tool** and confirm the connection selector still names `group7_desksystem`.
-2. Use the Query Tool's **Open File** button to load `database/001_initial_schema.sql` from this checkout. Review the loaded SQL, then use **Execute script** (F5) once on this new database. Check the **Messages** tab for errors. If there is an error, inspect which tables were created before trying the script again; parts of a script may already have run.
-3. Refresh **group7_desksystem → Schemas → public → Tables**, or run:
+```powershell
+python -m database.migrate
+```
 
-   ```sql
-   SELECT table_name
-   FROM information_schema.tables
-   WHERE table_schema = 'public'
-     AND table_type = 'BASE TABLE'
-   ORDER BY table_name;
-   ```
+The runner recognizes legacy migrations 001–005, applies later files in numeric order and records checksums. A failure rolls back the upgrade. In pgAdmin, verify the recorded versions with `SELECT version FROM desk_schema_versions ORDER BY version;`.
 
-   Expect `desk`, `desk_readings`, `desk_errors`, and `desk_commands`. Creating the database alone does not create these tables.
+## Disposable test database
+
+Create a separate database with a name ending in `_test`. Set `TEST_DATABASE_URL` to that database in the test terminal. Each PostgreSQL test creates and removes its own schema.
 
 ## 4. Run the current simulator and application
 
@@ -104,5 +100,5 @@ FROM desk_commands ORDER BY command_id DESC LIMIT 10;
 - **Server missing or connection refused:** start PostgreSQL and check its host and port in pgAdmin's server connection properties.
 - **Authentication failed:** use the PostgreSQL role and password for your own server; the pgAdmin master password and simulator API key are different credentials.
 - **Wrong database in Query Tool:** close that Query Tool tab and open one by right-clicking `group7_desksystem` itself. Check `SELECT current_database(), current_user;` again.
-- **No tables:** execute `001_initial_schema.sql` in `group7_desksystem`, then refresh **Tables**. If the script reported an error, inspect the database before rerunning it.
+- **No tables:** run `python -m database.migrate` with the correct database URL, then refresh **Tables**. If the script reported an error, inspect the database before rerunning it.
 - **`show` prints desks but tables stay empty:** `show` is read-only; run `sync` to save readings. Set `DATABASE_URL` in the same terminal as the application.

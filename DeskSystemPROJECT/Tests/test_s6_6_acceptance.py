@@ -62,10 +62,10 @@ class ReviewAcceptanceTests(unittest.TestCase):
         workflow_factory.return_value = desk_workflow
         desk_workflow.base_url = "http://simulator.test"
         desk_workflow.api_key = "test-key"
-        desk_workflow.api.get_desk.return_value = {
+        desk_workflow.read.return_value = {
             "state": {"status": "Normal", "position_mm": 1000, "speed_mms": 0},
         }
-        desk_workflow.readings.save_desk.return_value = 9
+        desk_workflow.save.return_value = 9
         group_service = Mock()
 
         review = ReviewWorkflow(workflow_factory, group_service=group_service,
@@ -79,14 +79,14 @@ class ReviewAcceptanceTests(unittest.TestCase):
         repository.resolve_run.assert_called_once()
         group_service.note_review_resolved.assert_called_once_with(["op-1"])
         # ReviewWorkflow is read-only with respect to movement; only desk reads are used.
-        desk_workflow.api.get_desk.assert_called_once()
+        desk_workflow.read.assert_called_once()
         desk_workflow.request_height.assert_not_called()
         self.assertIn("No movement command was sent", result["message"])
 
     def test_acknowledgement_is_not_resolution(self):
         repository = Mock()
         repository.acknowledge_incident.return_value = {
-            "acknowledged_at": "2026-11-27T12:00:00+00:00",
+            "blocks_starts": True, "acknowledged_at": "2026-11-27T12:00:00+00:00",
             "recorded_at": "2026-11-27T12:00:00+00:00", "record_id": 56,
         }
         review = ReviewWorkflow(Mock(), repository=repository)

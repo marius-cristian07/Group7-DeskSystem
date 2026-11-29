@@ -1,6 +1,6 @@
 # Run the project locally
 
-Use PowerShell from the repository root. Install Python 3.11 or newer, Node.js 22.12 or newer, and Git first.
+Use PowerShell from the repository root. Install Python 3.11 or newer, Node.js 24.21 or newer, and Git first.
 
 ## First-time setup
 
@@ -8,12 +8,20 @@ Use PowerShell from the repository root. Install Python 3.11 or newer, Node.js 2
 git submodule update --init --recursive
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-npm --prefix frontend install
+npm --prefix frontend ci
 ```
 
 On macOS/Linux, the virtual environment interpreter is `.venv/bin/python` instead of `.venv\Scripts\python.exe`.
 
-PostgreSQL is optional for the live dashboard. Configure it using [database/SETUP.md](database/SETUP.md) to collect desk history automatically or use CLI commands that save data (`sync` and `move`).
+PostgreSQL is optional for the live dashboard. Configure it using [database/SETUP.md](database/SETUP.md) to collect desk history automatically or use commands that save data. CLI `sync` uses its local database configuration. CLI `move` uses the running backend and its configuration.
+
+For development and testing, install `requirements-dev.txt` in the same environment.
+Use one backend process for a database. Startup acquires a PostgreSQL session lock before recovery or collection.
+With no database the dashboard can still read live desks. A successful `GET /api/health` confirms HTTP liveness.
+Check `/api/group-operations/settings` and `/api/cleaning-schedules/settings` for movement and scheduler readiness.
+
+Set `CLEANING_SCHEDULER_ENABLED=1` to run scheduled cleaning. Set `DESK_PICO_PORT` to the board's USB port.
+Scheduled raises and returns require the Pico. The optional LAN health listener uses port 8085 and forwards only the health check to loopback. [Hardware guide](pico-firmware/README.md)
 
 ## Start and stop
 

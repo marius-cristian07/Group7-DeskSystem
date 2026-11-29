@@ -3,6 +3,7 @@
 # API and SQL details live in Data; this file returns result objects for UI/cli.py to print.
 
 import re
+import math
 import time
 from dataclasses import dataclass
 from typing import List, Optional
@@ -11,6 +12,7 @@ from ..Data import desk_api_client, desk_command_repository, desk_repository
 from ..Data.desk_api_client import DeskAPIError
 from ..Data.desk_command_repository import STATUS_ACCEPTED, STATUS_FAILED, STATUS_UNKNOWN
 from ..Data.database import DatabaseError, get_database_connection
+from .desk_observations import DeskObservations
 from .desk_faults import classify_faults, movement_outcome
 
 
@@ -105,7 +107,7 @@ class MoveResult:
             self.status == STATUS_ACCEPTED
             and self.command_id is not None
             and self.reading is not None
-            and self.outcome in ("moving", "reached")
+            and self.outcome in ("moving", "reached", "awaiting_movement")
         )
 
 
@@ -151,6 +153,7 @@ class DeskWorkflow:
         self.base_url = base_url
         self.api_key = api_key
         # Keep API and storage calls replaceable so tests need no running services.
+        self.observations = DeskObservations(base_url, api_key, api, readings)
         self.api = api
         self.readings = readings
         self.commands = commands
@@ -218,7 +221,7 @@ class DeskWorkflow:
 
     # Move: validate first, then send, record, and read back the desk.
 
-    def request_height(self, desk_id, target_mm, wait_s=0):
+    def request_height(self, desk_id, target_mm, wait_s=0, *, before_send=None):
         """
         Ask one desk to move to target_mm.
 
@@ -227,6 +230,8 @@ class DeskWorkflow:
         Once the request has been sent, a MoveResult is always returned.
         """
         try:
+            if type(wait_s) not in (int, float) or not math.isfinite(wait_s) or wait_s < 0:
+                raise WorkflowError("Wait must be a finite non-negative number.", reason="invalid_input")
             desk_id = self._prepare_move(desk_id, target_mm)
         except WorkflowError as error:
             raise WorkflowError(
@@ -234,6 +239,9 @@ class DeskWorkflow:
             ) from None
 
         result = MoveResult(desk_id, target_mm, STATUS_FAILED)
+
+        if before_send is not None:
+            before_send()
 
         # 1. Send the request. The API's answer decides accepted / failed.
         try:
@@ -269,7 +277,6 @@ class DeskWorkflow:
         """Everything that must be true BEFORE a desk is sent a request."""
         validate_movement(desk_id, target_mm)
         self._check_config()
-        self._check_database()
         self._ensure_desk_is_stored(desk_id)
         return desk_id
 
@@ -291,8 +298,6 @@ class DeskWorkflow:
                     f"Desk {desk_id} is {health.classification}: {', '.join(health.faults)}",
                     reason=reason,
                 )
-            if self.commands.desk_exists(desk_id):
-                return
             self.commands.save_desk_identity(record)
         except DeskAPIError as error:
             raise WorkflowError(

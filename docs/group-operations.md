@@ -154,7 +154,7 @@ are disabled until the backend restarts and storage recovery succeeds.
 
 This does not stop movement commands that have already been sent.
 
-Apply `database/004_group_operation_persistence.sql` after migrations 001-003.
+Apply all schema versions through [database setup](../database/SETUP.md).
 
 ## Startup recovery
 
@@ -232,7 +232,7 @@ Desk incident history supports:
 Historical warning timing values that were not persisted are returned as
 `null`. Historical acknowledgements are returned as an empty list.
 
-For more information, see [S6-2 persistence](s6-2-persistence.md).
+For more information, see [S6-2 persistence](archive/s6-2-persistence.md).
 
 ## Settings
 
@@ -260,50 +260,6 @@ An invalid value stops the backend at startup with a message naming the variable
 - Manager resolution workflows and dashboard integration for persistent incidents
   are handled separately in S6-3 and S6-4.
 
-## Try it
+## Local demonstration
 
-With the app running (`python run.py`), and `GROUP_WARNING_REQUIRED_CHANNELS=dashboard`
-if there is no Pico.
-
-Only send movement commands in an authorised test environment with a simulator
-and a dedicated test database.
-
-```powershell
-$b = 'http://127.0.0.1:8080/api/group-operations'
-
-$desks = @(Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/desks')
-
-if ($desks.Count -lt 2) {
-    throw 'At least two simulator desks are required'
-}
-
-$body = @{
-    desk_ids = @($desks[0].desk_id, $desks[1].desk_id)
-    target_position_mm = 1000
-} | ConvertTo-Json
-
-$op = Invoke-RestMethod -Method Post -Uri $b `
-    -ContentType 'application/json' -Body $body
-
-Invoke-RestMethod -Method Post `
-    -Uri "$b/$($op.operation_id)/acknowledge" `
-    -ContentType 'application/json' `
-    -Body '{"channel":"dashboard"}'
-
-Invoke-RestMethod -Uri "$b/$($op.operation_id)"
-
-# Only before dispatch
-Invoke-RestMethod -Method Post -Uri "$b/$($op.operation_id)/cancel"
-```
-
-Retrieve saved operation history:
-
-```powershell
-Invoke-RestMethod -Uri "$b/history?limit=20&offset=0"
-```
-
-Retrieve active desk incidents:
-
-```powershell
-Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/desk-incidents?active=true&limit=50'
-```
+Use the [stable dashboard demo](../frontend/README.md) to create, acknowledge and cancel a manual movement with visible operator controls. Scheduled cleaning always adds the Pico to its required channels. The separate LAN listener only serves liveness. The backend holds the database ownership lock until its workers finish shutting down. [Cleaning](s5-2-cleaning.md) · [Review](s6-3-review-workflow.md)

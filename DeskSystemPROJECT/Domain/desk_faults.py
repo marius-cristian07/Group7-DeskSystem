@@ -43,4 +43,4 @@ def movement_outcome(state, target_mm, tolerance_mm=2):
         return "unverified"
     if abs(state["position_mm"] - target_mm) <= tolerance_mm and state["speed_mms"] == 0:
         return "reached"
-    return "moving"
+    return "moving" if state["speed_mms"] != 0 else "awaiting_movement"

@@ -82,6 +82,8 @@ The examples are one saved snapshot, so later requests can return different heig
 
 Field names/types were checked against [OpenAPI](../wifi2ble-box-simulator/docs/openapi.json), behavior against [desk.py](../wifi2ble-box-simulator/simulator/desk.py), availability against [desk_manager.py](../wifi2ble-box-simulator/simulator/desk_manager.py), and response handling against [simple_rest_server.py](../wifi2ble-box-simulator/simulator/simple_rest_server.py). The persisted `data/desks_state.json` includes extra simulator bookkeeping and is not the HTTP response contract.
 
-## Team handoff
+## Pinned simulator behavior
 
-The client, workflows, and repositories now use this format. If the team changes it, update the validator, examples, persistence mapping, and tests together. Keep the internal simulator record distinct from the public React API response.
+The simulator is pinned separately. Its HTTP server processes requests serially. A full desk read may contain an empty error list even when a category request for that list returns 404. The upstream desk exposes nested mutable data after releasing its lock, and saving state writes directly to the state file. Stable mode isolates those files.
+
+A simulated collision can persist until a successful movement update. Keep the first-party preflight fault interlock in place. Use an isolated stable session for repeatable demos. The sample keys and TLS material are local-demo fixtures. Upstream request logs can contain keys in URLs. The launcher redacts its combined stream. A shared deployment needs independent credentials, certificates and source-side log handling. [Upstream simulator](../wifi2ble-box-simulator/README.md)

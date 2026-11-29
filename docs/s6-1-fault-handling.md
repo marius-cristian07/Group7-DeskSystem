@@ -58,44 +58,5 @@ also require review after restart.
 Since S6-2, detailed group operation results are persisted in PostgreSQL and
 remain available after a backend restart.
 
-## Persistent incidents (S6-2)
 
-Current faults are recorded in `desk_incidents` within the same database
-transaction as the corresponding desk reading.
-
-Repeated observations of the same active fault update the existing incident,
-including its last observation time and observation count.
-
-A confirmed recovery clears the active incident. If the same fault appears
-again after recovery, a new incident is created.
-
-An uncertain reading does not establish recovery.
-
-When an incident is first recorded during an active group operation involving
-that desk, it is linked to the operation.
-
-Clearing an active fault does not automatically resolve its review state.
-
-Incident history is available through `GET /api/desk-incidents`.
-
-## Persistent operation results (S6-2)
-
-Group operation states and individual desk results are stored in
-`group_operations` and `group_operation_desks`.
-
-Dispatch intent is recorded before each movement command is sent.
-If the intent cannot be saved, the corresponding command is not sent.
-
-Unfinished operations are marked as `interrupted` and `needs_review` during
-startup recovery. Movement commands are never automatically resumed or retried.
-
-Saved operation results can be retrieved through:
-
-- `GET /api/group-operations/{operation_id}`
-- `GET /api/group-operations/history`
-
-The manager resolution workflow remains outside the scope of S6-2 and is
-handled separately in S6-3.
-
-See [S6-2 persistence](s6-2-persistence.md) for the database schema,
-persistence behaviour and startup recovery details.
+A single accepted command observed at zero speed away from its target reports `awaiting_movement`. Group monitoring continues until a fresh reading confirms the target or the observation deadline expires. [Persisted movement results](group-operations.md) · [Review](s6-3-review-workflow.md)

@@ -23,7 +23,7 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
   const feed = useGroupOperations();
   const hasWarning = feed.operations.some(isWarning);
   const reserved = new Set(feed.operations.filter(op => isWarning(op) || isMovingGroup(op)).flatMap(op => op.desk_ids));
-  const ready = Boolean(lastUpdated && feed.updated && !feed.error);
+  const ready = Boolean(lastUpdated && feed.updated && feed.settings?.movement_ready && !feed.error);
   const available = desks.filter(desk => !hasError(desk) && !reserved.has(desk.desk_id)).map(desk => desk.desk_id);
   const offline = Object.keys(names).filter(id => !desks.some(desk => desk.desk_id === id));
   const counts = summarize(desks);
@@ -37,13 +37,14 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
   }, [hasWarning]);
 
   function toggle(id) {
-    setGroupIds(ids => ids.includes(id) ? ids.filter(other => other !== id) : [...ids, id]);
+    setGroupIds(ids => ids.includes(id) ? ids.filter(other => other !== id)
+      : ids.length < feed.settings?.max_desks ? [...ids, id] : ids);
   }
 
   return (
     <section className="dashboard" aria-labelledby="desk-grid-title">
       <WarningPanel feed={feed} names={names} />
-      <GroupHeightControl selected={groupIds} names={names} available={available} ready={ready}
+      <GroupHeightControl maxDesks={feed.settings?.max_desks} selected={groupIds} names={names} available={available} ready={ready}
         onSelect={setGroupIds} locked={locked} onLock={setLocked} />
       <h2 id="desk-grid-title">
         Desk grid <span className="tag">Preliminary view</span>
@@ -64,7 +65,7 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
         {desks.map((desk) => (
           <DeskCard key={desk.desk_id} desk={desk} onSelect={setSelectedId} detailsDisabled={hasWarning}
             selected={groupIds.includes(desk.desk_id)} onToggle={() => toggle(desk.desk_id)}
-            locked={locked} unavailable={availabilityLabel(desk, ready, reserved)} />
+            locked={locked} unavailable={availabilityLabel(desk, ready, reserved) || (!groupIds.includes(desk.desk_id) && groupIds.length >= feed.settings?.max_desks ? "Group limit reached" : "")} />
         ))}
       </ul>
       {offline.length > 0 && <p>{lastUpdated ? 'Offline' : 'Availability unconfirmed'}: {offline.map(id => `${names[id]} (${id})`).join(', ')}</p>}
@@ -75,6 +76,7 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
         <DeskDetails
           deskId={selectedId}
           desk={desks.find((desk) => desk.desk_id === selectedId)}
+          unavailable={!ready ? 'Movement availability unconfirmed.' : reserved.has(selectedId) ? 'Reserved by a group operation.' : undefined}
           lastUpdated={lastUpdated}
           onClose={() => setSelectedId(null)}
         />

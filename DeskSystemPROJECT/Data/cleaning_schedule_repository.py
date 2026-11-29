@@ -1,6 +1,10 @@
 """PostgreSQL storage for S5-2 cleaning schedules and runs."""
 
+from datetime import datetime, timedelta, timezone
 import logging
+
+from psycopg2.extras import Json
+from ..Domain.cleaning_schedule_timing import get_window_utc
 
 from ..Domain.cleaning_schedule_validation import schedules_overlap
 from .database import transaction
@@ -92,9 +96,12 @@ def get_schedule(schedule_id):
 
 def list_schedules():
     with transaction() as cursor:
-        cursor.execute("SELECT schedule_id FROM cleaning_schedules ORDER BY schedule_id")
-        ids = [row[0] for row in cursor.fetchall()]
-        return [_read_schedule(cursor, schedule_id) for schedule_id in ids]
+        cursor.execute("""
+            SELECT s.*, ARRAY(SELECT sd.desk_id FROM cleaning_schedule_desks sd
+                              WHERE sd.schedule_id = s.schedule_id ORDER BY sd.desk_id) AS desk_ids
+            FROM cleaning_schedules s ORDER BY s.schedule_id""")
+        names = [col[0] for col in cursor.description]
+        return [dict(zip(names, row)) for row in cursor.fetchall()]
 
 
 def _has_active_run(cursor, schedule_id):
@@ -109,11 +116,6 @@ def _has_active_run(cursor, schedule_id):
         (schedule_id,),
     )
     return cursor.fetchone()[0]
-
-
-def schedule_has_active_run(schedule_id):
-    with transaction() as cursor:
-        return _has_active_run(cursor, schedule_id)
 
 
 def update_schedule(
@@ -141,7 +143,8 @@ def update_schedule(
             """
             UPDATE cleaning_schedules
             SET name = %s, cleaning_height_mm = %s, return_height_mm = %s,
-                start_time = %s, end_time = %s, timezone = %s, is_enabled = %s
+                start_time = %s, end_time = %s, timezone = %s, is_enabled = %s,
+                effective_at = CURRENT_TIMESTAMP
             WHERE schedule_id = %s
             """,
             (name, cleaning_height_mm, return_height_mm,
@@ -171,127 +174,119 @@ def disable_schedule(schedule_id):
         return cursor.fetchone() is not None
 
 
-def list_cleaning_runs():
+def list_cleaning_runs(limit=None, offset=0, active=None):
     # keep the newest runs at the top
     with transaction() as cursor:
         cursor.execute(
             """
-            SELECT r.*, s.name AS schedule_name, s.timezone
+            SELECT r.*, COALESCE(r.schedule_snapshot->>'name', s.name) AS schedule_name, s.timezone
             FROM cleaning_runs AS r
             JOIN cleaning_schedules AS s ON s.schedule_id = r.schedule_id
+            WHERE (%s IS NULL OR (r.status IN ('raising', 'returning', 'cleaning', 'scheduled')) = %s)
             ORDER BY r.occurrence_date DESC, r.run_id DESC
-            """
+            LIMIT %s OFFSET %s
+            """, (active, active, limit, offset)
         )
         names = [column[0] for column in cursor.description]
         return [dict(zip(names, row)) for row in cursor.fetchall()]
 
 
-def claimed_occurrence_dates(schedule_id, since):
+def claimed_occurrence_dates(since):
     with transaction() as cursor:
-        cursor.execute(
-            "SELECT occurrence_date FROM cleaning_runs WHERE schedule_id = %s AND occurrence_date >= %s",
-            (schedule_id, since),
-        )
-        return {row[0] for row in cursor.fetchall()}
+        cursor.execute("SELECT schedule_id, occurrence_date FROM cleaning_runs WHERE occurrence_date >= %s", (since,))
+        dates = {}
+        for schedule_id, day in cursor.fetchall():
+            dates.setdefault(schedule_id, set()).add(day)
+        return dates
 
 
-def claim_cleaning_start(schedule_id, occurrence_date, scheduled_start_utc=None):
-    """Claim one daily start. Lock schedule to serialize with edits and disable.
+def _locked_schedule(cursor, schedule_id):
+    cursor.execute("SELECT schedule_id FROM cleaning_schedules WHERE schedule_id = %s FOR UPDATE",
+                   (schedule_id,))
+    return _read_schedule(cursor, schedule_id) if cursor.fetchone() else None
 
-    A start is refused, and recorded as a blocked run, while any desk of the schedule has an
-    unresolved cleaning run, group operation or desk incident (S6-3). That includes problems
-    that came from other schedules sharing the desk."""
+
+def _snapshot(schedule, day):
+    start, end = get_window_utc(schedule, day)
+    return {
+        "name": schedule["name"], "desk_ids": schedule["desk_ids"],
+        "cleaning_height_mm": schedule["cleaning_height_mm"], "return_height_mm": schedule["return_height_mm"],
+        "start_at": start.isoformat(), "end_at": end.isoformat(),
+    }
+
+
+def _due(snapshot, key, clock):
+    at = datetime.fromisoformat(snapshot[key])
+    return at <= clock() < at + timedelta(minutes=1)
+
+
+def claim_cleaning_start(schedule_id, occurrence_date, clock):
+    """Return the persisted movement parameters only to the winner of the claim."""
     with transaction() as cursor:
-        # Same lock as resolutions and group-operation writes. It is taken first, so every
-        # transaction takes the locks in the same order.
         lock_review_state(cursor)
-        cursor.execute(
-            """
-            SELECT is_enabled, created_at FROM cleaning_schedules
-            WHERE schedule_id = %s FOR UPDATE
-            """,
-            (schedule_id,),
-        )
-        schedule = cursor.fetchone()
-        if schedule is None or not schedule[0]:
+        schedule = _locked_schedule(cursor, schedule_id)
+        if not schedule or not schedule["is_enabled"]:
             return None
-        # A schedule created after today's start must not move immediately.
-        if scheduled_start_utc is not None and schedule[1] > scheduled_start_utc:
+        try:
+            snapshot = _snapshot(schedule, occurrence_date)
+        except ValueError:
             return None
-        cursor.execute(
-            "SELECT desk_id FROM cleaning_schedule_desks WHERE schedule_id = %s ORDER BY desk_id",
-            (schedule_id,),
-        )
-        blockers = find_start_blockers(cursor, [row[0] for row in cursor.fetchall()])
-        if blockers:
-            # The occurrence is used up. Resolving later never starts it, so no catch-up movement.
-            reason = describe_blockers(blockers)
-            cursor.execute(
-                """
-                INSERT INTO cleaning_runs (schedule_id, occurrence_date, status, blocked_reason)
-                VALUES (%s, %s, 'blocked', %s)
-                ON CONFLICT (schedule_id, occurrence_date) DO NOTHING
-                RETURNING run_id
-                """,
-                (schedule_id, occurrence_date, reason),
-            )
-            if cursor.fetchone():
-                logger.warning("Cleaning schedule %s on %s: %s", schedule_id, occurrence_date, reason)
+        if schedule["effective_at"] > datetime.fromisoformat(snapshot["start_at"]):
             return None
-        cursor.execute(
-            """
-            INSERT INTO cleaning_runs (schedule_id, occurrence_date, status)
-            VALUES (%s, %s, 'raising')
-            ON CONFLICT (schedule_id, occurrence_date) DO NOTHING
-            RETURNING run_id
-            """,
-            (schedule_id, occurrence_date),
-        )
+        blockers = find_start_blockers(cursor, snapshot["desk_ids"])
+        if not _due(snapshot, "start_at", clock):
+            return None
+        reason = describe_blockers(blockers) if blockers else None
+        cursor.execute("""
+            INSERT INTO cleaning_runs (schedule_id, occurrence_date, status, blocked_reason, schedule_snapshot)
+            VALUES (%s, %s, %s, %s, %s) ON CONFLICT (schedule_id, occurrence_date) DO NOTHING
+            RETURNING run_id, schedule_snapshot""",
+            (schedule_id, occurrence_date, "blocked" if blockers else "raising", reason, Json(snapshot)))
         row = cursor.fetchone()
-        return row[0] if row else None
+        if row and not blockers:
+            return row
 
 
 def claim_missed_start(schedule_id, occurrence_date, scheduled_start_utc):
-    """Record a missed start for review, never perform a catch-up movement."""
     with transaction() as cursor:
-        cursor.execute(
-            """
-            SELECT is_enabled, created_at FROM cleaning_schedules
-            WHERE schedule_id = %s FOR UPDATE
-            """,
-            (schedule_id,),
-        )
-        schedule = cursor.fetchone()
-        if schedule is None or not schedule[0] or schedule[1] > scheduled_start_utc:
+        schedule = _locked_schedule(cursor, schedule_id)
+        if not schedule or not schedule["is_enabled"] or schedule["effective_at"] > scheduled_start_utc:
             return None
-        cursor.execute(
-            """
-            INSERT INTO cleaning_runs (schedule_id, occurrence_date, status)
-            VALUES (%s, %s, 'needs_review')
-            ON CONFLICT (schedule_id, occurrence_date) DO NOTHING
-            RETURNING run_id
-            """,
-            (schedule_id, occurrence_date),
-        )
+        try:
+            snapshot = _snapshot(schedule, occurrence_date)
+        except ValueError:
+            # A skipped DST window is reviewable but can never authorize movement.
+            from zoneinfo import ZoneInfo
+            start = datetime.combine(occurrence_date, schedule["start_time"], ZoneInfo(schedule["timezone"]))
+            snapshot = {"name": schedule["name"], "desk_ids": schedule["desk_ids"], "start_at": start.isoformat()}
+        if datetime.fromisoformat(snapshot["start_at"]) != scheduled_start_utc:
+            return None
+        cursor.execute("""
+            INSERT INTO cleaning_runs (schedule_id, occurrence_date, status, schedule_snapshot)
+            VALUES (%s, %s, 'needs_review', %s) ON CONFLICT (schedule_id, occurrence_date) DO NOTHING
+            RETURNING run_id""", (schedule_id, occurrence_date, Json(snapshot)))
         row = cursor.fetchone()
         return row[0] if row else None
 
 
-def claim_cleaning_return(schedule_id, occurrence_date):
-    """Claim a return exactly once, and only after a confirmed successful raise."""
+def claim_cleaning_return(schedule_id, occurrence_date, clock):
     with transaction() as cursor:
-        cursor.execute(
-            """
-            UPDATE cleaning_runs
-            SET status = 'returning', updated_at = CURRENT_TIMESTAMP
-            WHERE schedule_id = %s AND occurrence_date = %s
-              AND status = 'cleaning'
-            RETURNING run_id
-            """,
-            (schedule_id, occurrence_date),
-        )
+        schedule = _locked_schedule(cursor, schedule_id)
+        cursor.execute("""SELECT run_id, schedule_snapshot FROM cleaning_runs
+            WHERE schedule_id = %s AND occurrence_date = %s AND status = 'cleaning' FOR UPDATE""",
+            (schedule_id, occurrence_date))
         row = cursor.fetchone()
-        return row[0] if row else None
+        if not row:
+            return None
+        run_id, snapshot = row
+        # Legacy active runs predate occurrence snapshots; edits are locked out while active.
+        snapshot = snapshot or _snapshot(schedule, occurrence_date)
+        if not _due(snapshot, "end_at", clock):
+            return None
+        cursor.execute("""UPDATE cleaning_runs SET status = 'returning', updated_at = CURRENT_TIMESTAMP,
+                          schedule_snapshot = %s WHERE run_id = %s RETURNING run_id, schedule_snapshot""",
+                       (Json(snapshot), run_id))
+        return cursor.fetchone()
 
 
 def save_raise_operation(run_id, operation_id):
@@ -324,15 +319,16 @@ def save_return_operation(run_id, operation_id):
         return cursor.fetchone() is not None
 
 
-def set_run_status(run_id, old_status, new_status):
+def set_run_status(run_id, old_status, new_status, reason=None):
     """Compare-and-set prevents stale workers from overwriting another action."""
     with transaction() as cursor:
         cursor.execute(
             """
-            UPDATE cleaning_runs SET status = %s, updated_at = CURRENT_TIMESTAMP
+            UPDATE cleaning_runs SET status = %s, updated_at = CURRENT_TIMESTAMP,
+                blocked_reason = COALESCE(%s, blocked_reason)
             WHERE run_id = %s AND status = %s RETURNING run_id
             """,
-            (new_status, run_id, old_status),
+            (new_status, reason, run_id, old_status),
         )
         return cursor.fetchone() is not None
 
@@ -354,16 +350,22 @@ def get_cleaning_run(run_id):
         ))
 
 
+def flag_overdue(run_id, status):
+    with transaction() as cursor:
+        cursor.execute("""UPDATE cleaning_runs SET overdue_review = true
+                          WHERE run_id = %s AND status = %s AND NOT overdue_review""", (run_id, status))
+
+
 def get_active_movement_runs():
     with transaction() as cursor:
         cursor.execute(
             """
-            SELECT run_id, status, raise_operation_id, return_operation_id
+            SELECT run_id, status, raise_operation_id, return_operation_id, overdue_review
             FROM cleaning_runs WHERE status IN ('raising', 'returning')
             ORDER BY run_id
             """
         )
-        names = ("run_id", "status", "raise_operation_id", "return_operation_id")
+        names = ("run_id", "status", "raise_operation_id", "return_operation_id", "overdue_review")
         return [dict(zip(names, row)) for row in cursor.fetchall()]
 
 
@@ -384,7 +386,7 @@ def get_unfinished_runs():
 
 
 def mark_interrupted_runs():
-    """S5-1 operation state is in memory. Never replay it after a restart."""
+    """Require review for interrupted occurrences without replaying a movement."""
     with transaction() as cursor:
         cursor.execute(
             """

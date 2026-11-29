@@ -1,25 +1,4 @@
-"""
-Edited by : Edris Fiazi
-Edited on : 19.11.2026
-Purpose   : KAN-30 Wait for the Pico's final button check before releasing a group movement.
-"""
-
-# Group movements (S5-1): one shared process that warns, can be cancelled, then dispatches.
-# A group operation is a list of desks and one target height. It moves through these states:
-#
-#   pending_warning -> countdown -> dispatching -> monitoring -> completed
-#                                                              -> partial_failure / failed
-#   pending_warning or countdown -> cancelled        (before anything was sent)
-#   pending_warning or countdown -> blocked          (warning not confirmed, or stale)
-#
-# Nothing moves until every required warning channel (the Pico, the dashboard) has
-# acknowledged that its warning has started and the countdown has run out. Each desk is
-# then sent at most one command, through the same DeskWorkflow.request_height that the CLI
-# and the single-desk endpoint use, so there is no second copy of the movement rules.
-#
-# Everything that changes an operation's state happens under one lock, so cancel and
-# dispatch can never both succeed. Operations are kept in memory (their commands are
-# recorded in desk_commands as usual), so this relies on the backend running as one process.
+"""Own desk reservations, warning transitions and movement workers for one backend."""
 
 import logging
 import math
@@ -30,7 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
@@ -41,37 +20,14 @@ from .desk_faults import classify_faults, movement_outcome
 
 logger = logging.getLogger(__name__)
 
-# ---------- states of a whole operation ----------
-
-PENDING_WARNING = "pending_warning"  # warning published; waiting for acknowledgements
-COUNTDOWN = "countdown"              # all required channels acknowledged; counting down
-DISPATCHING = "dispatching"          # point of no return: commands are being sent
-MONITORING = "monitoring"            # commands sent; waiting for fresh readings
-COMPLETED = "completed"              # every desk confirmed at the target by a fresh reading
-PARTIAL_FAILURE = "partial_failure"  # some desks reached the target, others did not
-FAILED = "failed"                    # commands were sent but no desk reached the target
-CANCELLED = "cancelled"              # cancelled before dispatch; nothing was sent
-BLOCKED = "blocked"                  # stopped before dispatch; nothing was sent
-INTERRUPTED = "interrupted"
-
-ACTIVE_STATES = (PENDING_WARNING, COUNTDOWN, DISPATCHING, MONITORING)
-WARNING_STATES = (PENDING_WARNING, COUNTDOWN)  # the states in which cancelling still works
-REVIEW_NOT_REQUIRED = "not_required"
-REVIEW_NEEDED = "needs_review"
-REVIEW_RESOLVED = "resolved"
-_REVIEW_STATES = (PARTIAL_FAILURE, FAILED, INTERRUPTED)
-# ---------- result for one desk ----------
-
-R_PENDING = "pending"          # not sent yet
-R_MOVING = "moving"            # command accepted; waiting for a fresh reading at the target
-R_REACHED = "reached"          # a fresh reading shows the desk at the target
-R_NOT_REACHED = "not_reached"  # accepted, but not at the target when monitoring stopped
-R_UNVERIFIED = "unverified"    # accepted, but no fresh reading could be taken at the end
-R_DESK_ERROR = "desk_error"    # the desk reported an error while moving
-R_REJECTED = "rejected"        # the simulator explicitly rejected the command
-R_UNKNOWN = "unknown"          # outcome uncertain; the desk may have moved; never retried
-R_NOT_SENT = "not_sent"        # nothing was sent to this desk
-R_CANCELLED = "cancelled"      # the operation was cancelled before dispatch
+from .group_views import OperationView, desk_row, historical_view, live_view, operation_row
+from .group_states import (
+    warning_transition,
+    PENDING_WARNING, COUNTDOWN, DISPATCHING, MONITORING, COMPLETED, PARTIAL_FAILURE, FAILED,
+    CANCELLED, BLOCKED, INTERRUPTED, ACTIVE_STATES, WARNING_STATES, REVIEW_NOT_REQUIRED,
+    REVIEW_NEEDED, REVIEW_RESOLVED, REVIEW_STATES, R_PENDING, R_MOVING, R_REACHED, R_NOT_REACHED,
+    R_UNVERIFIED, R_DESK_ERROR, R_REJECTED, R_UNKNOWN, R_NOT_SENT, R_CANCELLED,
+)
 
 # Channels are the places a warning is shown, for example the Pico and the dashboard.
 _CHANNEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -154,52 +110,6 @@ class GroupOperationSettings:
 
 # ---------- what callers see (copies, safe to read without the lock) ----------
 
-@dataclass(frozen=True)
-class DeskView:
-    desk_id: str
-    result: str
-    detail: str
-    move: Optional[MoveResult]          # the DeskWorkflow result, once a command was attempted
-    last_position_mm: Optional[int]
-    last_status: Optional[str]
-    last_observed_at: Optional[datetime]
-    fault_codes: tuple = ()
-    last_speed_mms: Optional[int] = None
-    at_target: Optional[bool] = None
-    dispatch_intent_at: Optional[datetime] = None
-
-
-@dataclass(frozen=True)
-class AckView:
-    channel: str
-    acknowledged_at: datetime
-    last_confirmed_at: datetime
-
-
-@dataclass(frozen=True)
-class OperationView:
-    operation_id: str
-    reason: str
-    state: str
-    message: str
-    desk_ids: Tuple[str, ...]
-    target_position_mm: int
-    created_at: datetime
-    countdown_seconds: Optional[float]
-    acknowledgement_deadline: Optional[datetime]
-    warning_deadline: Optional[datetime]    # when the countdown ends; None until it starts
-    seconds_remaining: Optional[float]      # only while counting down
-    dispatched_at: Optional[datetime]
-    finished_at: Optional[datetime]
-    required_channels: Tuple[str, ...]
-    acknowledgements: Tuple[AckView, ...]
-    blocked_code: Optional[str]
-    blocked_message: Optional[str]
-    cancellable: bool
-    desks: Tuple[DeskView, ...]
-    review_state: str = REVIEW_NOT_REQUIRED
-
-
 # ---------- internal, mutable records (only touched under the lock) ----------
 
 @dataclass
@@ -236,6 +146,9 @@ class _Operation:
     desks: Dict[str, _Desk] = field(default_factory=dict)
     block_code: Optional[str] = None
     block_message: Optional[str] = None
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    published: Optional[OperationView] = None
+    persistence_degraded: bool = False
     review_resolved: bool = False       # a manager has reviewed this failure (S6-3)
 
 
@@ -266,6 +179,7 @@ class GroupOperationService:
         self._clock = clock
         self._wall_clock = wall_clock
         self._sleep = sleep
+        self._workers = set()
         self._spawn = spawn or self._spawn_thread
         self._lock = threading.RLock()
         self._operations: Dict[str, _Operation] = {}
@@ -281,9 +195,25 @@ class GroupOperationService:
 
     # ---------- lifecycle ----------
 
-    @staticmethod
-    def _spawn_thread(function, *args):
-        threading.Thread(target=function, args=args, name="group_operation", daemon=True).start()
+    @property
+    def movement_ready(self):
+        return self._storage_ready and not self._stop.is_set()
+
+    def disable_movements(self):
+        with self._lock:
+            self._storage_ready = False
+
+    def _spawn_thread(self, function, *args):
+        def run():
+            try:
+                function(*args)
+            finally:
+                with self._lock:
+                    self._workers.discard(threading.current_thread())
+        thread = threading.Thread(target=run, name="group_operation", daemon=True)
+        with self._lock:
+            self._workers.add(thread)
+            thread.start()
 
     def start(self):
         """Start the timer that moves operations between states."""
@@ -306,13 +236,19 @@ class GroupOperationService:
     def stop(self):
         self._stop.set()
         if self._supervisor is not None:
-            self._supervisor.join(timeout=5)
+            self._supervisor.join()
             self._supervisor = None
         # Nothing may be dispatched after shutdown, so end any warning that is still running.
         with self._lock:
-            for operation in self._operations.values():
+            operations = tuple(self._operations.values())
+        for operation in operations:
+            with operation.lock:
                 if operation.state in WARNING_STATES:
                     self._cancel_locked(operation, "The backend was shut down before dispatch.")
+        with self._lock:
+            workers = tuple(self._workers)
+        for worker in workers:
+            worker.join()
 
     def recover_interrupted(self):
         """Recover unfinished operations before starting the service."""
@@ -349,14 +285,20 @@ class GroupOperationService:
     def tick(self):
         """Apply any deadline that has passed. Called by the timer; tests call it directly."""
         with self._lock:
-            now = self._clock()
-            for operation in list(self._operations.values()):
-                self._advance_locked(operation, now)
+            operations = tuple(self._operations.values())
+        for operation in operations:
+            if operation.lock.acquire(blocking=False):
+                try:
+                    self._advance_locked(operation, self._clock())
+                finally:
+                    operation.lock.release()
 
     # ---------- reservations: one active movement per desk ----------
 
     def _reserve(self, desk_ids, owner, group, suffix):
         with self._lock:
+            if not self.movement_ready:
+                raise GroupOperationError("Movement service is unavailable.", "unavailable")
             busy = []
             for desk_id in desk_ids:
                 held = self._reserved.get(desk_id)
@@ -389,6 +331,15 @@ class GroupOperationService:
         finally:
             self._release((desk_id,), owner)
 
+    @contextmanager
+    def reserve_review(self, desk_ids):
+        owner = "review-" + uuid.uuid4().hex
+        self._reserve(desk_ids, owner, False, "Try the review once the desk is idle.")
+        try:
+            yield
+        finally:
+            self._release(desk_ids, owner)
+
     # ---------- creating an operation ----------
 
     def _validate(self, desk_ids, target_mm):
@@ -415,10 +366,10 @@ class GroupOperationService:
             )
         return tuple(desk_ids)
 
-    def _check_desk(self, workflow, desk_id):
+    def _check_desk(self, workflow, desk_id, timeout=5):
         """Return None if the desk is available and reports no error now, else (code, text)."""
         try:
-            record = workflow.api.get_desk(workflow.base_url, workflow.api_key, desk_id)
+            record = workflow.observations.read(desk_id, timeout=timeout)
         except DeskAPIError as error:
             if error.status_code == 404:
                 return "missing", "the desk is not available"
@@ -426,7 +377,7 @@ class GroupOperationService:
         health = classify_faults(record["state"])
         if health.blocks_movement:
             try:
-                workflow.readings.save_desk(record)
+                workflow.observations.save(record)
             except DatabaseError:
                 return "error", "the desk is not ready and its reading could not be saved"
             return "error", f"the desk is {health.classification} (status: {record['state']['status']})"
@@ -439,6 +390,7 @@ class GroupOperationService:
         *,
         reason="Manager requested a group height change",
         automatic=False,
+        start_before=None,
     ):
         """Create a group operation and publish its warning."""
 
@@ -463,23 +415,11 @@ class GroupOperationService:
             workflow = self._workflow_factory()
 
             try:
-                workflow.api.validate_config(
-                    workflow.base_url,
-                    workflow.api_key,
-                )
+                workflow.observations.validate()
             except DeskAPIError:
                 raise GroupOperationError(
                     "The simulator address or API key is not configured. "
                     "Nothing was created.",
-                    "unavailable",
-                ) from None
-
-            try:
-                workflow.connect().close()
-            except DatabaseError:
-                raise GroupOperationError(
-                    "The database is unavailable, so movements could not "
-                    "be recorded. Nothing was created.",
                     "unavailable",
                 ) from None
 
@@ -489,61 +429,73 @@ class GroupOperationService:
             self._release(desk_ids, operation_id)
             raise
 
-        with self._lock:
-            if not self._storage_ready:
-                self._release(desk_ids, operation_id)
-                raise GroupOperationError(
-                    "Operation storage is unavailable. Nothing was created.",
-                    "unavailable",
-                )
-
-            now = self._clock()
-            channels = self.settings.required_channels
-
-            if automatic and "pico" not in channels:
-                channels = (*channels, "pico")
-
-            operation = _Operation(
-                operation_id=operation_id,
-                reason=reason,
-                desk_ids=desk_ids,
-                target_mm=target_mm,
-                required_channels=channels,
-                created=now,
-                wall_origin=self._wall_clock(),
-                ack_deadline=now + self.settings.ack_timeout_s,
-                desks={
-                    desk_id: _Desk(desk_id)
-                    for desk_id in desk_ids
-                },
+        if not self.movement_ready:
+            self._release(desk_ids, operation_id)
+            raise GroupOperationError(
+                "Operation storage is unavailable. Nothing was created.",
+                "unavailable",
             )
 
-            try:
-                self._persist_locked(operation, required=True)
-            except Exception:
-                logger.exception(
-                    "Could not save new group operation %s",
-                    operation_id,
-                )
-                self._release(desk_ids, operation_id)
+        now = self._clock()
+        if start_before is not None and self._wall_clock() >= start_before:
+            self._release(desk_ids, operation_id)
+            raise GroupOperationError("Scheduled minute elapsed during preflight.", "window_closed")
+        channels = self.settings.required_channels
 
-                raise GroupOperationError(
-                    "The operation could not be saved in the database. "
-                    "Nothing was started.",
-                    "unavailable",
-                ) from None
+        if automatic and "pico" not in channels:
+            channels = (*channels, "pico")
 
+        operation = _Operation(
+            operation_id=operation_id,
+            reason=reason,
+            desk_ids=desk_ids,
+            target_mm=target_mm,
+            required_channels=channels,
+            created=now,
+            wall_origin=self._wall_clock(),
+            ack_deadline=now + self.settings.ack_timeout_s,
+            desks={
+                desk_id: _Desk(desk_id)
+                for desk_id in desk_ids
+            },
+        )
+
+        try:
+            self._persist_locked(operation, required=True)
+        except Exception:
+            logger.exception(
+                "Could not save new group operation %s",
+                operation_id,
+            )
+            self._release(desk_ids, operation_id)
+
+            raise GroupOperationError(
+                "The operation could not be saved in the database. "
+                "Nothing was started.",
+                "unavailable",
+            ) from None
+
+        if start_before is not None and self._wall_clock() >= start_before:
+            self._cancel_locked(operation, "Scheduled minute elapsed before warning publication.")
+            raise GroupOperationError("Scheduled minute elapsed before warning publication.", "window_closed")
+        with self._lock:
             self._operations[operation_id] = operation
             self._prune_locked()
+            stopped = not self.movement_ready
+        if stopped:
+            with operation.lock:
+                self._cancel_locked(operation, "Shutdown during creation.")
+            raise GroupOperationError("Movement service stopped during creation.", "unavailable")
 
-            logger.info(
-                "Group operation %s created for %d desk(s), target %d mm",
-                operation_id,
-                len(desk_ids),
-                target_mm,
-            )
+        logger.info(
+            "Group operation %s created for %d desk(s), target %d mm",
+            operation_id,
+            len(desk_ids),
+            target_mm,
+        )
 
-            return self._view_locked(operation, now)
+        return self._view(operation, now)
+
 
     def _check_desks_now(self, workflow, desk_ids):
         """Refuse to publish a warning for desks that could not be moved anyway."""
@@ -575,6 +527,16 @@ class GroupOperationService:
 
     # ---------- reading ----------
 
+    def _publish(self, operation):
+        operation.published = live_view(operation, self._clock(), self.settings.countdown_s)
+
+    def _view(self, operation, now):
+        view = operation.published
+        if view.state == COUNTDOWN:
+            remaining = max(0.0, operation.warning_deadline - now)
+            return replace(view, seconds_remaining=remaining)
+        return view
+
     def get(self, operation_id):
         """Return a live or previously saved operation."""
 
@@ -582,7 +544,7 @@ class GroupOperationService:
             operation = self._operations.get(operation_id)
 
             if operation is not None:
-                return self._view_locked(
+                return self._view(
                     operation,
                     self._clock(),
                 )
@@ -611,7 +573,23 @@ class GroupOperationService:
                 "not_found",
             )
 
-        return self._view_from_rows(*stored)
+        return historical_view(*stored)
+
+    def linked_views(self, operation_ids):
+        """Keep live snapshots available even when historical storage is offline."""
+        with self._lock:
+            now = self._clock()
+            views = {key: self._view(self._operations[key], now)
+                     for key in operation_ids if key in self._operations}
+        missing = set(operation_ids) - views.keys()
+        if missing and self._store is not None:
+            try:
+                for row, desks in self._store.load_operations(missing):
+                    views[row["operation_id"]] = historical_view(row, desks)
+            except DatabaseError:
+                logger.exception("Could not load linked historical operations")
+        return views
+
     def history(self, limit=20, offset=0):
         """Return one bounded page of saved operations."""
 
@@ -621,7 +599,7 @@ class GroupOperationService:
                 "unavailable",
             )
 
-        if not 1 <= limit <= 100 or offset < 0:
+        if not 1 <= limit <= 101 or offset < 0:
             raise GroupOperationError(
                 "Limit must be 1-100 and offset at least 0.",
                 "invalid_input",
@@ -642,12 +620,12 @@ class GroupOperationService:
             now = self._clock()
 
             return [
-                self._view_locked(
+                self._view(
                     self._operations[row["operation_id"]],
                     now,
                 )
                 if row["operation_id"] in self._operations
-                else self._view_from_rows(row, desks)
+                else historical_view(row, desks)
                 for row, desks in page
             ]
 
@@ -655,7 +633,7 @@ class GroupOperationService:
         """Operations whose warning is currently running, for the Pico and the dashboard."""
         with self._lock:
             now = self._clock()
-            return [self._view_locked(op, now) for op in self._operations.values() if op.state in WARNING_STATES]
+            return [self._view(op, now) for op in self._operations.values() if op.state in WARNING_STATES]
 
     def dashboard_operations(self):
         """Include every live operation and the five most recently finished results."""
@@ -666,7 +644,7 @@ class GroupOperationService:
                 (op for op in self._operations.values() if op.finished is not None),
                 key=lambda op: op.finished, reverse=True,
             )
-            return [self._view_locked(op, now) for op in [*active, *finished[:5]]]
+            return [self._view(op, now) for op in [*active, *finished[:5]]]
 
     def _find_locked(self, operation_id):
         operation = self._operations.get(operation_id)
@@ -688,6 +666,7 @@ class GroupOperationService:
             )
         with self._lock:
             operation = self._find_locked(operation_id)
+        with operation.lock:
             now = self._clock()
             self._advance_locked(operation, now)
             if operation.state not in WARNING_STATES:
@@ -701,9 +680,11 @@ class GroupOperationService:
             if operation.state == PENDING_WARNING and all(c in operation.acks for c in operation.required_channels):
                 operation.state = COUNTDOWN
                 operation.warning_deadline = now + self.settings.countdown_s
-                self._persist_locked(operation, desks=())
+                if not self._persist_locked(operation, desks=()):
+                    self._block_locked(operation, "storage_unavailable", "Could not save the warning countdown.")
                 logger.info("group operation %s: warning acknowledged, countdown started", operation_id)
-            return self._view_locked(operation, now)
+            self._publish(operation)
+            return self._view(operation, now)
 
     # ---------- cancelling ----------
 
@@ -711,6 +692,7 @@ class GroupOperationService:
         """Cancel before dispatch. Once commands are being sent, this is no longer possible."""
         with self._lock:
             operation = self._find_locked(operation_id)
+        with operation.lock:
             # A deadline that has already passed is applied first. If that starts the
             # dispatch, this cancel is too late: exactly one of the two takes effect.
             self._advance_locked(operation, self._clock())
@@ -726,7 +708,7 @@ class GroupOperationService:
                 )
             else:
                 raise GroupOperationError(f"The operation has already finished (state: {operation.state}).", "finished")
-            return self._view_locked(operation, self._clock())
+            return self._view(operation, self._clock())
 
     def _cancel_locked(self, operation, why):
         for desk in operation.desks.values():
@@ -742,6 +724,7 @@ class GroupOperationService:
         """Accept the physical board's final button sample for this operation only."""
         with self._lock:
             operation = self._find_locked(operation_id)
+        with operation.lock:
             now = self._clock()
             if (operation.state != COUNTDOWN or "pico" not in operation.required_channels
                     or now < operation.warning_deadline):
@@ -750,39 +733,32 @@ class GroupOperationService:
 
     def _advance_locked(self, operation, now, *, pico_clear=False):
         """Apply deadlines. Every transition happens here or in cancel/acknowledge, under the lock."""
-        if operation.state == PENDING_WARNING and now >= operation.ack_deadline:
-            missing = [c for c in operation.required_channels if c not in operation.acks]
+        if self._stop.is_set():
+            return
+        transition = warning_transition(operation, now, self.settings.stale_s, pico_clear)
+        if transition is None:
+            return
+        state, code, message = transition
+        if state == BLOCKED:
+            self._block_locked(operation, code, message)
+            return
+        # The commitment point. From here, cancel() is refused.
+        operation.state = DISPATCHING
+        operation.dispatched = now
+        if not self._storage_ready or not self._persist_locked(
+            operation, desks=()
+        ):
+            operation.dispatched = None
             self._block_locked(
-                operation, "warning_not_acknowledged",
-                f"The warning was not acknowledged by: {', '.join(missing)}. No desk was moved.",
+                operation,
+                "storage_unavailable",
+                "The dispatch state could not be saved. "
+                "No movement command was sent.",
             )
-        elif operation.state == COUNTDOWN and now >= operation.warning_deadline:
-            stale = [c for c in operation.required_channels if now - operation.acks[c][1] > self.settings.stale_s]
-            if stale:
-                self._block_locked(
-                    operation, "warning_stale",
-                    f"The warning was not confirmed recently enough by: {', '.join(stale)}. No desk was moved.",
-                )
-            elif ("pico" in operation.required_channels
-                  and now >= operation.warning_deadline + self.settings.stale_s):
-                self._block_locked(operation, "pico_release_timeout", "No final button check from the Pico.")
-            elif "pico" not in operation.required_channels or pico_clear:
-                # The commitment point. From here, cancel() is refused.
-                operation.state = DISPATCHING
-                operation.dispatched = now
-                if not self._storage_ready or not self._persist_locked(
-                    operation, desks=()
-                ):
-                    operation.dispatched = None
-                    self._block_locked(
-                        operation,
-                        "storage_unavailable",
-                        "The dispatch state could not be saved. "
-                        "No movement command was sent.",
-                    )
-                    return
-                logger.info("group operation %s: dispatching", operation.operation_id)
-                self._spawn(self._run, operation.operation_id)
+            return
+        logger.info("group operation %s: dispatching", operation.operation_id)
+        self._spawn(self._run, operation.operation_id)
+
 
     def _block_locked(self, operation, code, message):
         for desk in operation.desks.values():
@@ -805,6 +781,7 @@ class GroupOperationService:
                 "Check each desk's result before continuing."
             )
             self._storage_ready = False
+            self._publish(operation)
 
         self._release(operation.desk_ids, operation.operation_id)
     # ---------- persistent storage (S6-2) ----------
@@ -812,21 +789,24 @@ class GroupOperationService:
     def _persist_locked(self, operation, desks=None, required=False):
         """Save the operation and its desk results."""
         if self._store is None:
+            self._publish(operation)
             return True
 
-        desks = operation.desks.values() if desks is None else desks
+        desks = operation.desks.values() if desks is None or operation.persistence_degraded else desks
 
         try:
             self._store.save_operation(
-                self._operation_row(operation),
+                operation_row(operation),
                 [
-                    self._desk_row(operation, desk)
+                    desk_row(operation, desk)
                     for desk in desks
                 ],
             )
+            operation.persistence_degraded = False
             return True
 
         except Exception:
+            operation.persistence_degraded = True
             if required:
                 raise
 
@@ -835,48 +815,8 @@ class GroupOperationService:
                 operation.operation_id,
             )
             return False
-
-    def _operation_row(self, operation):
-        def wall(moment):
-            if moment is None:
-                return None
-            return self._wall(operation, moment)
-
-        return {
-            "operation_id": operation.operation_id,
-            "reason": operation.reason,
-            "target_position_mm": operation.target_mm,
-            "state": operation.state,
-            "required_channels": list(operation.required_channels),
-            "created_at": wall(operation.created),
-            "dispatched_at": wall(operation.dispatched),
-            "finished_at": wall(operation.finished),
-            "blocked_code": operation.block_code,
-            "blocked_message": operation.block_message,
-            "review_state": self._review_state(operation),
-        }
-
-    def _desk_row(self, operation, desk):
-        move = desk.move
-
-        return {
-            "desk_id": desk.desk_id,
-            "result": desk.result,
-            "detail": desk.detail,
-            "command_id": move.command_id if move else None,
-            "command_status": move.status if move else None,
-            "accepted_position_mm": move.accepted_mm if move else None,
-            "last_position_mm": desk.last_position_mm,
-            "last_speed_mms": desk.last_speed_mms,
-            "last_status": desk.last_status,
-            "last_observed_at": (
-                None
-                if desk.last_observed is None
-                else self._wall(operation, desk.last_observed)
-            ),
-            "fault_codes": list(desk.fault_codes),
-            "at_target": desk.at_target,
-        }
+        finally:
+            self._publish(operation)
 
     def _finalize_locked(self, operation, block=None):
         """Choose the final state from the per-desk results."""
@@ -905,7 +845,7 @@ class GroupOperationService:
                 self._monitor(operation, workflow)
         except Exception:
             logger.exception("group operation %s failed unexpectedly", operation_id)
-            with self._lock:
+            with operation.lock:
                 for desk in operation.desks.values():
                     if desk.result == R_PENDING:
                         if desk.dispatch_intent is not None:
@@ -925,21 +865,44 @@ class GroupOperationService:
                         desk.result = R_UNVERIFIED
                         desk.detail = "The command was accepted, but monitoring failed unexpectedly. The final position is unknown."
         finally:
-            with self._lock:
+            with operation.lock:
                 # Whatever happened, the desks must not stay reserved.
                 if operation.state in ACTIVE_STATES:
                     self._finalize_locked(operation)
 
+    def _interrupt_locked(self, operation):
+        for desk in operation.desks.values():
+            if desk.result == R_MOVING:
+                desk.result, desk.detail = R_UNVERIFIED, "Monitoring stopped during backend shutdown."
+            elif desk.result == R_PENDING:
+                if desk.dispatch_intent is not None:
+                    desk.result, desk.detail = R_UNKNOWN, "Delivery could not be confirmed during shutdown."
+                else:
+                    desk.result, desk.detail = R_NOT_SENT, "Backend shutdown before dispatch."
+        operation.block_code = "shutdown"
+        operation.block_message = "Backend shutdown interrupted this movement. Inspect the desk results."
+        self._finish_locked(operation, INTERRUPTED)
+
     def _dispatch(self, operation, workflow):
         """Recheck every desk, then send each ready desk one command. Returns True if any was sent."""
         ready, skipped = [], {}
+        deadline = self._clock() + self.settings.monitor_timeout_s
         for desk_id in operation.desk_ids:
-            problem = self._check_desk(workflow, desk_id)
+            if self._stop.is_set():
+                break
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                skipped[desk_id] = "the final availability check timed out"
+                continue
+            problem = self._check_desk(workflow, desk_id, min(5, remaining))
             if problem is None:
                 ready.append(desk_id)
             else:
                 skipped[desk_id] = problem[1]
-        with self._lock:
+        with operation.lock:
+            if self._stop.is_set():
+                self._interrupt_locked(operation)
+                return False
             for desk_id, why in skipped.items():
                 desk = operation.desks[desk_id]
                 desk.result, desk.detail = R_NOT_SENT, f"Not sent: {why}."
@@ -959,14 +922,17 @@ class GroupOperationService:
                 for desk_id in ready
             }
             for future in as_completed(futures):
-                with self._lock:
+                with operation.lock:
                     desk = operation.desks[futures[future]]
                     self._record_send(desk, *future.result())
                     if desk.last_position_mm is not None:
                         desk.last_observed = self._clock()
                     self._persist_locked(operation, [desk])
 
-        with self._lock:
+        with operation.lock:
+            if self._stop.is_set():
+                self._interrupt_locked(operation)
+                return False
             if all(desk.result == R_NOT_SENT for desk in operation.desks.values()):
                 self._finalize_locked(operation)
                 return False
@@ -979,11 +945,19 @@ class GroupOperationService:
             self._persist_locked(operation)
             return True
 
+    def _require_dispatch_allowed(self):
+        if not self.movement_ready:
+            raise WorkflowError("Movement stopped before simulator dispatch.", reason="shutdown")
+
     def _send_one(self, operation, workflow, desk_id):
         """Save dispatch intent and send one command without retries."""
 
+        if self._stop.is_set():
+            return None, "shutdown"
         if self._store is not None:
-            with self._lock:
+            with operation.lock:
+                if self._stop.is_set():
+                    return None, "shutdown"
                 if not self._storage_ready:
                     return None, "intent_not_saved"
 
@@ -1001,10 +975,13 @@ class GroupOperationService:
 
                 operation.desks[desk_id].dispatch_intent = self._clock()
 
+        if self._stop.is_set():
+            return None, "shutdown"
         try:
             return workflow.request_height(
                 desk_id,
                 operation.target_mm,
+                before_send=self._require_dispatch_allowed,
             ), None
 
         except WorkflowError as error:
@@ -1031,6 +1008,7 @@ class GroupOperationService:
                 "simulator_unavailable": "the desk could not be verified with the simulator",
                 "desk_fault": "the desk reports a current fault",
                 "desk_uncertain": "the desk state is uncertain",
+                "shutdown": "the backend is shutting down",
                 "intent_not_saved": "the dispatch could not be recorded in the database first",
             }
             desk.result = R_NOT_SENT
@@ -1067,30 +1045,43 @@ class GroupOperationService:
     def _monitor(self, operation, workflow):
         """Poll fresh readings until each accepted desk is at its target, or time runs out."""
         while True:
-            with self._lock:
+            with operation.lock:
                 waiting = [desk for desk in operation.desks.values() if desk.result == R_MOVING]
                 deadline = operation.monitor_deadline
             if not waiting:
                 break
             for desk in waiting:
+                if self._stop.is_set():
+                    with operation.lock:
+                        self._interrupt_locked(operation)
+                    return
+                if self._clock() >= deadline:
+                    break
                 self._poll(operation, workflow, desk)
-            with self._lock:
+            with operation.lock:
                 if not any(desk.result == R_MOVING for desk in operation.desks.values()):
                     break
                 remaining = deadline - self._clock()
                 if remaining <= 0:
                     self._time_out_locked(operation)
                     break
-            self._sleep(min(self.settings.monitor_poll_s, remaining))
+            delay = min(self.settings.monitor_poll_s, remaining)
+            if self._sleep is time.sleep:
+                self._stop.wait(delay)
+            else:
+                self._sleep(delay)
 
-        with self._lock:
+        with operation.lock:
             self._finalize_locked(operation)
 
     def _poll(self, operation, workflow, desk):
+        remaining = operation.monitor_deadline - self._clock()
+        if remaining <= 0:
+            return
         try:
-            record = workflow.api.get_desk(workflow.base_url, workflow.api_key, desk.desk_id)
+            record = workflow.observations.read(desk.desk_id, timeout=min(5, remaining))
         except DeskAPIError:
-            with self._lock:
+            with operation.lock:
                 desk.poll_failed = True
             return
         state = record["state"]
@@ -1100,11 +1091,11 @@ class GroupOperationService:
         # save every observation so a brief fault or a new history entry is kept
         recording_failed = False
         try:
-            workflow.readings.save_desk(record)
+            workflow.observations.save(record)
         except DatabaseError:
             recording_failed = True
             logger.warning("could not save the reading of desk %s", desk.desk_id)
-        with self._lock:
+        with operation.lock:
             desk.poll_failed = False
             desk.last_position_mm = state["position_mm"]
             desk.last_status = state["status"]
@@ -1144,149 +1135,16 @@ class GroupOperationService:
 
     # ---------- turning internal records into views ----------
 
-    def _wall(self, operation, moment):
-        return datetime.fromtimestamp(operation.wall_origin + (moment - operation.created), tz=timezone.utc)
-
-    def _message(self, operation):
-        state = operation.state
-        if state == PENDING_WARNING:
-            waiting = [c for c in operation.required_channels if c not in operation.acks]
-            return (f"Warning published. Waiting for acknowledgement from: {', '.join(waiting)}. "
-                    "No desk will move until the countdown has finished.")
-        if state == COUNTDOWN:
-            return "Warning acknowledged. The desks will move when the countdown ends unless this is cancelled."
-        if state == DISPATCHING:
-            return "Sending movement commands. Cancelling is no longer possible."
-        if state == MONITORING:
-            return "Commands sent. Waiting for fresh readings to confirm that each desk reached the target."
-        if state == COMPLETED:
-            return "Every desk was confirmed at the target by a fresh reading."
-        if state == PARTIAL_FAILURE:
-            return ("Some desks do not have a confirmed successful result. See each desk's result. "
-                    "Uncertain commands were not retried.")
-        if state == FAILED:
-            return "No desk has a confirmed successful result. See each desk's result. Uncertain commands were not retried."
-        if state == CANCELLED:
-            return "Cancelled before dispatch. No movement command was sent."
-        if state == INTERRUPTED:
-            return operation.block_message or (
-                "The operation was interrupted and needs review. "
-                "No command was retried."
-            )
-        return operation.block_message or "Stopped before dispatch. No movement command was sent."
-
-    def _view_locked(self, operation, now):
-        remaining = None
-        if operation.state == COUNTDOWN:
-            remaining = max(0.0, operation.warning_deadline - now)
-        wall = lambda moment: None if moment is None else self._wall(operation, moment)  # noqa: E731
-        return OperationView(
-            operation_id=operation.operation_id,
-            reason=operation.reason,
-            state=operation.state,
-            message=self._message(operation),
-            desk_ids=operation.desk_ids,
-            target_position_mm=operation.target_mm,
-            created_at=wall(operation.created),
-            countdown_seconds=self.settings.countdown_s,
-            acknowledgement_deadline=wall(operation.ack_deadline),
-            warning_deadline=wall(operation.warning_deadline),
-            seconds_remaining=remaining,
-            dispatched_at=wall(operation.dispatched),
-            finished_at=wall(operation.finished),
-            required_channels=operation.required_channels,
-            acknowledgements=tuple(
-                AckView(channel, wall(times[0]), wall(times[1])) for channel, times in operation.acks.items()
-            ),
-            blocked_code=operation.block_code,
-            blocked_message=operation.block_message,
-            cancellable=operation.state in WARNING_STATES,
-            desks=tuple(
-                DeskView(
-                    desk.desk_id, desk.result, desk.detail, desk.move,
-                    desk.last_position_mm, desk.last_status,
-                    wall(desk.last_observed),
-                    desk.fault_codes, desk.last_speed_mms,
-                    desk.at_target,
-                    wall(desk.dispatch_intent),
-                )
-                for desk in operation.desks.values()
-            ),
-            review_state=self._review_state(operation),
-        )
-
-    @staticmethod
-    def _review_state(operation):
-        if operation.state not in _REVIEW_STATES:
-            return REVIEW_NOT_REQUIRED
-        return REVIEW_RESOLVED if operation.review_resolved else REVIEW_NEEDED
-
     def note_review_resolved(self, operation_ids):
         """Remember in memory that the database now says these operations were reviewed.
 
         The resolution itself is written by Data/review_repository.py. This only keeps the
         live view from showing a resolved failure as unresolved."""
-        with self._lock:
-            for operation_id in operation_ids:
+        for operation_id in operation_ids:
+            with self._lock:
                 operation = self._operations.get(operation_id)
-                if operation is not None and operation.state in _REVIEW_STATES:
-                    operation.review_resolved = True
-
-    def _view_from_rows(self, row, desk_rows):
-        """Convert saved database rows into a historical operation."""
-
-        desks = []
-
-        for desk in desk_rows:
-            move = None
-
-            if desk["command_status"] is not None:
-                move = MoveResult(
-                    desk["desk_id"],
-                    row["target_position_mm"],
-                    desk["command_status"],
-                    accepted_mm=desk["accepted_position_mm"],
-                    command_id=desk["command_id"],
-                )
-
-            desks.append(
-                DeskView(
-                    desk_id=desk["desk_id"],
-                    result=desk["result"],
-                    detail=desk["detail"],
-                    move=move,
-                    last_position_mm=desk["last_position_mm"],
-                    last_status=desk["last_status"],
-                    last_observed_at=desk["last_observed_at"],
-                    fault_codes=tuple(desk["fault_codes"] or ()),
-                    last_speed_mms=desk["last_speed_mms"],
-                    at_target=desk["at_target"],
-                    dispatch_intent_at=desk["dispatch_intent_at"],
-                )
-            )
-
-        return OperationView(
-            operation_id=row["operation_id"],
-            reason=row["reason"],
-            state=row["state"],
-            message=(
-                row["blocked_message"]
-                or f"Saved group operation: {row['state']}."
-            ),
-            desk_ids=tuple(desk.desk_id for desk in desks),
-            target_position_mm=row["target_position_mm"],
-            created_at=row["created_at"],
-            countdown_seconds=None,
-            acknowledgement_deadline=None,
-            warning_deadline=None,
-            seconds_remaining=None,
-            dispatched_at=row["dispatched_at"],
-            finished_at=row["finished_at"],
-            required_channels=tuple(row["required_channels"]),
-            acknowledgements=(),
-            blocked_code=row["blocked_code"],
-            blocked_message=row["blocked_message"],
-            cancellable=False,
-            desks=tuple(desks),
-            review_state=row["review_state"],
-        )
+            if operation is not None:
+                with operation.lock:
+                    if operation.state in REVIEW_STATES:
+                        operation.review_resolved = True
+                        self._publish(operation)

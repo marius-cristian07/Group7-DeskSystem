@@ -2,14 +2,14 @@ import { useRef, useState } from 'react';
 import { createGroup } from '../api/groupOperations';
 import { isValidHeight, MIN_HEIGHT_MM, MAX_HEIGHT_MM } from '../utils/height';
 
-export default function GroupHeightControl({ selected, names, available, ready, onSelect, locked, onLock }) {
+export default function GroupHeightControl({ maxDesks, selected, names, available, ready, onSelect, locked, onLock }) {
   const [height, setHeight] = useState('');
   const [review, setReview] = useState(null);
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
   const unavailable = selected.filter(id => !available.includes(id));
-  const valid = ready && selected.length > 0 && !unavailable.length && isValidHeight(Number(height));
+  const valid = ready && selected.length > 0 && selected.length <= maxDesks && !unavailable.length && isValidHeight(Number(height));
 
   function finishReview() {
     setReview(null);
@@ -51,11 +51,11 @@ export default function GroupHeightControl({ selected, names, available, ready, 
       <div className="group-row">
         <h2 id="group-title">Group height control</h2>
         <div className="group-actions">
-          <button disabled={locked || !ready || !available.length} onClick={() => onSelect(available)}>Select all available</button>
+          <button disabled={locked || !ready || !available.length} onClick={() => onSelect(available.slice(0, maxDesks))}>Select all available</button>
           <button disabled={locked || !selected.length} onClick={() => onSelect([])}>Clear selection</button>
         </div>
       </div>
-      <p><strong>{selected.length} selected</strong>{selected.length > 0 && <> · {selected.map(identity).join(', ')}</>}</p>
+      <p><strong>{selected.length} selected</strong>{selected.length > 0 && selected.length <= maxDesks && <> · {selected.map(identity).join(', ')}</>}</p>
       {unavailable.length > 0 && <p role="status">Unavailable: {unavailable.map(identity).join(', ')}. Update your selection.</p>}
       {review ? (
         <div className="group-review">

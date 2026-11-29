@@ -51,7 +51,7 @@ to make every unresolved incident block.
 ## Acknowledging is not resolving
 
 `POST /api/desk-incidents/{incident_id}/acknowledge` with an optional `note` and `acknowledged_by`
-records "I have seen this". The incident stays unresolved and keeps blocking. It does not clear
+records "I have seen this". The incident stays unresolved. Its current fault, links and strict-mode setting determine whether it blocks starts. It does not clear
 hardware flags, delete history or bypass an unavailable desk.
 
 ## Reading
@@ -59,15 +59,8 @@ hardware flags, delete history or bypass an unavailable desk.
 * `GET /api/reviews/unresolved?desk_id=` lists runs, operations, incidents (each with `blocks_starts`) and `blocking_desk_ids`.
 * `GET /api/reviews/records?subject_type=&subject_id=&limit=` lists decisions and acknowledgements, newest first.
 
-## Concurrency
+## Concurrency and verification
 
-Migration `005` adds the review tables. Starting a cleaning occurrence takes an exclusive advisory lock
-`(52002, 2)`, then the schedule row; saving a group operation and resolving take the same lock
-(`save_operation` shared, claim and resolve exclusive). Lock order is always review lock first,
-so two schedules sharing a desk cannot both start, and a start cannot slip past a resolution check.
+The backend reserves the affected desk IDs through the fresh checks and resolution transaction. The database compares the review reading IDs with the newest observations before committing. Observation writes and group saves share the review advisory lock. Resolutions and cleaning claims take it exclusively. Readings saved during a refused review remain available as evidence.
 
-## Setup
-
-Apply once: `psql "$DATABASE_URL" -f database/005_review_workflow.sql`
-Tests: `python -m pytest DeskSystemPROJECT/Tests/test_s6_3_review.py DeskSystemPROJECT/Tests/test_s6_3_review_db.py`
-(the DB file needs `TEST_DATABASE_URL` ending in `_test`).
+Apply all migrations through [database setup](../database/SETUP.md). The HTTP and PostgreSQL regression uses a fake healthy desk and verifies the response body, stored state and exactly one review record. [Regression tests](../DeskSystemPROJECT/Tests/test_refactor_regressions.py)

@@ -1,15 +1,25 @@
 """Shared pytest setup for the Sprint 2 tests."""
 import os
-import sys
+from contextlib import closing
+from uuid import uuid4
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg2
+from psycopg2 import sql
+from psycopg2.extensions import make_dsn
 import pytest
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 REPOSITORY_DIR = PROJECT_DIR.parent
-sys.path.insert(0, str(PROJECT_DIR))
+
+
+
+@pytest.fixture(autouse=True)
+def isolate_developer_settings(monkeypatch):
+    for key in tuple(os.environ):
+        if key == "DATABASE_URL" or key.startswith(("CLEANING_", "GROUP_", "DESK_PICO_")):
+            monkeypatch.delenv(key)
 
 
 @pytest.fixture(scope="session")
@@ -28,51 +38,33 @@ def test_database_url():
     return url
 
 
-@pytest.fixture(scope="session")
-def create_test_schema(test_database_url):
-    """Create a clean schema in the dedicated test database."""
-
-    migrations = sorted(
-        (REPOSITORY_DIR / "database").glob("[0-9][0-9][0-9]_*.sql")
-    )
-
-    with psycopg2.connect(test_database_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "DROP TABLE IF EXISTS desk_incidents, "
-                "group_operation_desks, group_operations, "
-                "cleaning_runs, cleaning_schedule_desks, "
-                "cleaning_schedules, desk_commands, desk_errors, "
-                "desk_readings, desk CASCADE;"
-            )
-
-            for migration in migrations:
-                cursor.execute(
-                    migration.read_text(encoding="utf-8")
-                )
+@pytest.fixture
+def isolated_schema_url(test_database_url):
+    """Every test owns its namespace, even on a previously used disposable DB."""
+    schema = "desk_test_" + uuid4().hex
+    namespace = sql.Identifier(schema)
+    with closing(psycopg2.connect(test_database_url)) as admin:
+        with admin, admin.cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE SCHEMA {}").format(namespace))
+        try:
+            yield make_dsn(test_database_url, options=f"-csearch_path={schema}")
+        finally:
+            with admin, admin.cursor() as cursor:
+                cursor.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(namespace))
 
 
 @pytest.fixture
-def postgres_test_db(monkeypatch, test_database_url, create_test_schema):
-    """Use the test database and clear rows before each test."""
+def postgres_test_db(monkeypatch, isolated_schema_url):
+    from database.migrate import migrate
 
-    monkeypatch.setenv("DATABASE_URL", test_database_url)
-
-    with psycopg2.connect(test_database_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "TRUNCATE desk_incidents, group_operation_desks, "
-                "group_operations, desk_commands, desk_errors, "
-                "desk_readings, desk RESTART IDENTITY CASCADE;"
-            )
+    monkeypatch.setenv("DATABASE_URL", isolated_schema_url)
+    migrate(isolated_schema_url)
 
 
 @pytest.fixture
-def query_test_db(test_database_url, postgres_test_db):
-    """Small helper for inspecting persisted rows in assertions."""
-    def query(sql, params=None):
-        with psycopg2.connect(test_database_url) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(sql, params)
-                return cursor.fetchall()
+def query_test_db(isolated_schema_url, postgres_test_db):
+    def query(statement, params=None):
+        with closing(psycopg2.connect(isolated_schema_url)) as connection, connection.cursor() as cursor:
+            cursor.execute(statement, params)
+            return cursor.fetchall()
     return query

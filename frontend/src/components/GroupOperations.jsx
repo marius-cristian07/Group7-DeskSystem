@@ -1,3 +1,4 @@
+import OperationEvidence from './OperationEvidence';
 import { useEffect, useRef, useState } from 'react';
 import { acknowledgeWarning, cancelGroup } from '../api/groupOperations';
 
@@ -122,16 +123,7 @@ export function OperationProgress({ operations, names }) {
             <h3>{phase[op.state] || op.state} · {op.target_position_mm} mm</h3>
             <small>{clockTime(op.created_at)}</small>
           </div>
-          <p>{op.reason}</p>
-          <p>{op.blocked_message || op.message}</p>
-          <ul>{op.desks.map(desk => (
-            <li key={desk.desk_id}>
-              <strong>{names[desk.desk_id] || desk.desk_id}</strong>
-              {names[desk.desk_id] && <> ({desk.desk_id})</>} · {desk.result.replaceAll('_', ' ')}
-              {desk.last_position_mm != null && <> · {desk.last_position_mm} mm</>}
-              <div>{desk.detail}</div>
-            </li>
-          ))}</ul>
+          <OperationEvidence op={op} deskName={id => names[id] ? `${names[id]} (${id})` : id} />
         </article>
       ))}
     </section>

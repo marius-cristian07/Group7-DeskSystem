@@ -1,6 +1,5 @@
-// All browser requests to the Python backend go through this file.
-// getJson handles HTTP, JSON, and error messages; the exported functions choose
-// the route. useDesks calls getDesks and decides when to refresh the page.
+import { getJson } from './http.js';
+export { getJson } from './http.js';
 
 /**
  * The Python backend is the only API used by the frontend. Its list endpoint
@@ -12,43 +11,7 @@
  *   last_errors: DeskError[]}} Desk
  */
 
-// Remove trailing slashes so joining the address and route gives one slash.
 import { isValidHeight } from '../utils/height.js';
-
-const backendUrl = (import.meta.env?.VITE_API_BASE_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
-
-// signal is optional: the hook passes an AbortController's signal so it can
-// stop a request when the user leaves the page. Callers may omit the options.
-export async function getJson(path, { signal, ...requestOptions } = {}) {
-  let response;
-  try {
-    response = await fetch(`${backendUrl}${path}`, { ...requestOptions, signal });
-  } catch (error) {
-    if (error.name === 'AbortError') throw error;
-    throw new Error('Cannot connect to the Python backend. Check that it is running.');
-  }
-
-  let body;
-  try {
-    body = await response.json();
-  } catch (error) {
-    // Cancellation can happen while the response body is still being read.
-    if (error.name === 'AbortError') throw error;
-    throw new Error(`Backend returned an invalid response (HTTP ${response.status}).`);
-  }
-
-  // Fetch resolves on HTTP errors too; FastAPI puts the reason in detail.
-  if (!response.ok) {
-    let detail = typeof body?.detail === 'string' ? body.detail : `HTTP ${response.status}`;
-    // show the field errors returned by the backend
-    if (Array.isArray(body?.detail)) {
-      detail = body.detail.map(error => `${error.loc.slice(1).join('.')}: ${error.msg}`).join('; ');
-    }
-    throw Object.assign(new Error(`Backend request failed: ${detail}`), { status: response.status });
-  }
-
-  return body;
-}
 
 /** Fetch the current list (an empty array is a valid result). @returns {Promise<Desk[]>} */
 export async function getDesks(options) {

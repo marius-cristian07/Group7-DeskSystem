@@ -13,7 +13,7 @@ from DeskSystemPROJECT.group_operations_api import get_group_service, router
 class DashboardOperationsTests(unittest.TestCase):
     def test_reload_can_discover_warning_dispatch_and_cancelled_result(self):
         workflow = Mock()
-        workflow.api.get_desk.return_value = {"state": {"status": "Normal"}}
+        workflow.observations.read.return_value = {"state": {"status": "Normal"}}
         clock = Mock(return_value=0)
         # Queue the worker without sending commands, to inspect the dispatch transition.
         service = GroupOperationService(lambda: workflow, clock=clock, spawn=Mock())

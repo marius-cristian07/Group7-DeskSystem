@@ -23,6 +23,19 @@ from DeskSystemPROJECT.Data.desk_api_client import set_desk_height
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def isolated_launcher_env(source):
+    return {key: value for key, value in source.items() if not (
+        key in {"DATABASE_URL", "TEST_DATABASE_URL"} or
+        key.startswith(("DESK_", "CLEANING_", "GROUP_", "VITE_", "PG"))
+    )}
+
+
+def test_isolated_env_ignores_external_services():
+    source = dict(DATABASE_URL="unrelated", DESK_PICO_PORT="COM77", CLEANING_SCHEDULER_ENABLED="1",
+                  VITE_API_BASE_URL="unrelated", PATH="keep")
+    assert isolated_launcher_env(source) == {"PATH": "keep"}
+
+
 # This test starts real services, so it only runs when explicitly enabled.
 @unittest.skipUnless(os.environ.get("DESK_RUN_LIVE_TESTS") == "1", "Set DESK_RUN_LIVE_TESTS=1 to start the local services")
 class LauncherIntegrationTests(unittest.TestCase):
@@ -46,8 +59,7 @@ class LauncherIntegrationTests(unittest.TestCase):
             # Fresh, stable desks let this test move one without changing real data.
             state = {"current_time_s": 0, "simulation_speed": 60, "collision_chance": 0, "poweroff_chance": 0}
             (simulator / "data/desks_state.json").write_text(json.dumps(state), encoding="utf-8")
-            env = os.environ.copy()
-            env.pop("DESK_API_KEY", None)
+            env = isolated_launcher_env(os.environ)
             options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
             command = [sys.executable, "-c",
                        "import run, sys; from pathlib import Path; run.SIMULATOR = Path(sys.argv[1]); raise SystemExit(run.main())",

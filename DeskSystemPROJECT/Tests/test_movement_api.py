@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 from DeskSystemPROJECT.Data.database import DatabaseError
 from DeskSystemPROJECT.Data.desk_api_client import DeskAPIError
 from DeskSystemPROJECT.Domain.desk_workflow import DeskWorkflow
-from DeskSystemPROJECT.server import app, get_movement_workflow
+from DeskSystemPROJECT.server import app, get_movement_workflow, get_group_service
+from DeskSystemPROJECT.Domain.group_operations import GroupOperationService
 from DeskSystemPROJECT.Tests.fixtures import sample_desk
 from DeskSystemPROJECT.UI.cli import main
 
@@ -29,7 +30,8 @@ class MovementAPITests(unittest.TestCase):
             "http://simulator.test", "key", self.api, self.readings,
             self.commands, connect=self.connect,
         )
-        self.enterContext(patch.dict(app.dependency_overrides, {get_movement_workflow: lambda: self.workflow}))
+        groups = GroupOperationService(lambda: self.workflow)
+        self.enterContext(patch.dict(app.dependency_overrides, {get_group_service: lambda: groups, get_movement_workflow: lambda: self.workflow}))
         self.client = self.enterContext(TestClient(app))
 
     def post(self, payload=None, desk_id="desk-1"):
@@ -46,7 +48,8 @@ class MovementAPITests(unittest.TestCase):
             "accepted_position_mm": 950, "command_id": 8,
             "status": "accepted", "error": None, "recording_error": None,
             "follow_up_error": None, "reading_id": 7,
-            "movement_outcome": "moving", "fault_codes": [],
+            "desk_name": "DESK 4486", "last_status": "Normal",
+            "movement_outcome": "awaiting_movement", "fault_codes": [],
             "last_position_mm": 1320, "last_speed_mms": 0, "at_target": False,
         })
         self.api.set_desk_height.assert_called_once_with("http://simulator.test", "key", "desk-1", 1000)
@@ -72,10 +75,9 @@ class MovementAPITests(unittest.TestCase):
     def test_preflight_errors_are_safe_and_prevent_movement(self):
         cases = (
             (self.api.validate_config, DeskAPIError("private-key"), 503),
-            (self.connect, DatabaseError("password=private-key"), 503),
             (self.api.get_desk, DeskAPIError("private-key", 404), 404),
             (self.api.get_desk, DeskAPIError("private-key"), 502),
-            (self.commands.desk_exists, DatabaseError("private-key"), 503),
+            (self.commands.save_desk_identity, DatabaseError("private-key"), 503),
         )
         for dependency, error, status in cases:
             with self.subTest(status=status):
