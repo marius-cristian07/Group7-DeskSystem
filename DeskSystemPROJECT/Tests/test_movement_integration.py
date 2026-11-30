@@ -83,6 +83,26 @@ class MovementIntegrationTests(unittest.TestCase):
                 desk.update()
                 self.assertGreater(desk.state["position_mm"], 680)
                 self.assertEqual(other.get_target_position(), 680)
+                # Recovery uses the real HTTP adapter and simulator state machine.
+                # A normal command still cannot move the faulted desk.
+                workflow.sleep = lambda seconds: other.update()
+                with patch.dict(os.environ, {"DATABASE_URL": ""}), patch.dict(
+                    app.dependency_overrides, {get_group_service: lambda: groups, get_movement_workflow: lambda: workflow},
+                ), TestClient(app) as client:
+                    blocked = client.post("/api/desks/desk-2/height", json={"target_position_mm": 690})
+                    self.assertEqual(blocked.status_code, 409)
+                    with groups.reserve_single("desk-2"):
+                        busy = client.post("/api/desks/desk-2/height", json={
+                            "target_position_mm": 690, "recover_collision": True})
+                    self.assertEqual(busy.status_code, 409)
+                    recovered = client.post("/api/desks/desk-2/height?wait_s=1", json={
+                        "target_position_mm": 690, "recover_collision": True})
+                self.assertEqual(recovered.status_code, 200)
+                self.assertFalse(other.state["isAntiCollision"])
+                self.assertEqual(other.state["status"], "Normal")
+                self.assertEqual(other.state["position_mm"], 690)
+                other.update()  # stationary on the following tick
+                self.assertEqual(other.state["speed_mms"], 0)
             finally:
                 simulator.shutdown()
                 thread.join(timeout=5)

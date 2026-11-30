@@ -158,13 +158,15 @@ def request_desk_height(
     try:
         # A desk that is part of a group movement cannot also take a single command.
         with groups.reserve_single(desk_id):
-            result = workflow.request_height(desk_id, request.target_position_mm, wait_s=wait_s)
+            options = {"recover_collision": True} if request.recover_collision else {}
+            result = workflow.request_height(desk_id, request.target_position_mm, wait_s=wait_s, **options)
     except DeskBusyError as error:
         raise HTTPException(status_code=409, detail=error.detail) from None
     except GroupOperationError as error:
         raise HTTPException(status_code=503, detail=str(error)) from None
     except WorkflowError as error:
         errors = {
+            "recovery_unavailable": (409, "Recovery requires a stationary desk with only a collision fault and a target within 10 mm of its current height. Refresh the desk before trying again. Nothing was sent."),
             "invalid_input": (422, "Invalid desk identifier or height. Nothing was sent."),
             "desk_not_found": (404, "Desk not found or unavailable. Nothing was sent."),
             "desk_fault": (409, "The desk reports a current fault. Nothing was sent."),

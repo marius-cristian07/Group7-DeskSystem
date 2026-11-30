@@ -11,6 +11,7 @@ class HeightRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target_position_mm: int = Field(strict=True, ge=MIN_HEIGHT_MM, le=MAX_HEIGHT_MM)
+    recover_collision: bool = Field(default=False, strict=True)
 
 
 class HeightResponse(BaseModel):

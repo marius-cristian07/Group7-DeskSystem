@@ -12,6 +12,7 @@ import { hasError } from '../utils/deskStatus';
 import StateBadge from './StateBadge';
 import DeskHistory from './DeskHistory';
 import HeightControl from './HeightControl';
+import CollisionRecovery from './CollisionRecovery';
 
 export default function DeskDetails({ deskId, desk, lastUpdated, onClose, unavailable }) {
   const dialogRef = useRef(null);
@@ -115,6 +116,7 @@ export default function DeskDetails({ deskId, desk, lastUpdated, onClose, unavai
             connection to the backend was lost. They will appear here again when the desk reports in.
           </p>
         )}
+        <CollisionRecovery key={`recovery-${deskId}`} desk={desk} unavailable={unavailable} />
         <HeightControl key={deskId} desk={desk} unavailable={!desk ? 'Waiting for a live desk reading.'
           : hasError(desk) ? 'Movement unavailable while the desk reports a fault or uncertain state.' : unavailable} />
         <DeskHistory key={deskId} deskId={deskId} deskName={desk?.name || deskId} />

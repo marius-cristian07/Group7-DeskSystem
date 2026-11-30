@@ -33,7 +33,7 @@ export function getHealth(options) {
 }
 
 /** Send once: transport errors can happen after the desk accepted the command. */
-export async function requestDeskHeight(deskId, target) {
+export async function requestDeskHeight(deskId, target, recoverCollision = false) {
   if (!isValidHeight(target)) {
     throw new Error('Enter a number between 680 and 1320 mm.');
   }
@@ -42,7 +42,7 @@ export async function requestDeskHeight(deskId, target) {
     result = await getJson(`/api/desks/${encodeURIComponent(deskId)}/height`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ target_position_mm: target }),
+      body: JSON.stringify({ target_position_mm: target, ...(recoverCollision ? { recover_collision: true } : {}) }),
     });
   } catch (error) {
     if (error.status && error.status < 500) throw error;
