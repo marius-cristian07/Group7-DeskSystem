@@ -25,34 +25,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it('offers explicit collision recovery and returns to ordinary controls after a healthy reading', async () => {
-  requestDeskHeight.mockResolvedValue({ status: 'accepted', movement_outcome: 'moving' });
-  const collision = { ...desk, status: 'Collision', is_anti_collision: true,
-    fault_codes: ['collision', 'status_fault'] };
-  act(() => root.render(<DeskDetails deskId="desk-a" desk={collision} />));
-  const button = [...container.querySelectorAll('button')].find(b => b.textContent === 'Recover collision');
-  expect(button).toBeTruthy();
-  expect(container.querySelector('#target-height')).toBeNull();
-  await act(async () => button.click());
-  expect(requestDeskHeight).toHaveBeenCalledExactlyOnceWith('desk-a', 790, true);
-  expect(container.textContent).toContain('Wait for a fresh Normal status');
-  act(() => root.render(<DeskDetails deskId="desk-a" desk={{ ...desk, position_mm: 790 }} />));
-  expect(container.querySelector('#target-height')).toBeTruthy();
-  expect(container.textContent).not.toContain('Recover collision');
-});
-
-it('does not offer recovery for overloads and disables it for a reserved desk', () => {
-  const collision = { ...desk, status: 'Collision', is_anti_collision: true,
-    fault_codes: ['collision', 'status_fault'] };
-  act(() => root.render(<DeskDetails deskId="desk-a" desk={{ ...collision,
-    fault_codes: [...collision.fault_codes, 'overload_up'] }} />));
-  expect(container.textContent).not.toContain('Recover collision');
-  act(() => root.render(<DeskDetails deskId="desk-a" desk={collision} unavailable="Reserved by a group operation." />));
-  const button = [...container.querySelectorAll('button')].find(b => b.textContent === 'Recover collision');
-  expect(button.disabled).toBe(true);
-  expect(requestDeskHeight).not.toHaveBeenCalled();
-});
-
 it.each([
   ['desk_error', 'Desk fault detected', ['collision']],
   ['unverified', 'Completion could not be verified', []],

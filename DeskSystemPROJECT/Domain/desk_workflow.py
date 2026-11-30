@@ -221,7 +221,7 @@ class DeskWorkflow:
 
     # Move: validate first, then send, record, and read back the desk.
 
-    def request_height(self, desk_id, target_mm, wait_s=0, *, before_send=None, recover_collision=False):
+    def request_height(self, desk_id, target_mm, wait_s=0, *, before_send=None):
         """
         Ask one desk to move to target_mm.
 
@@ -232,7 +232,7 @@ class DeskWorkflow:
         try:
             if type(wait_s) not in (int, float) or not math.isfinite(wait_s) or wait_s < 0:
                 raise WorkflowError("Wait must be a finite non-negative number.", reason="invalid_input")
-            desk_id = self._prepare_move(desk_id, target_mm, recover_collision=recover_collision)
+            desk_id = self._prepare_move(desk_id, target_mm)
         except WorkflowError as error:
             raise WorkflowError(
                 f"{_sentence(str(error))} Nothing was sent.", error.reason,
@@ -273,14 +273,14 @@ class DeskWorkflow:
             self._follow_up(result)
         return result
 
-    def _prepare_move(self, desk_id, target_mm, *, recover_collision=False):
+    def _prepare_move(self, desk_id, target_mm):
         """Everything that must be true BEFORE a desk is sent a request."""
         validate_movement(desk_id, target_mm)
         self._check_config()
-        self._ensure_desk_is_stored(desk_id, recovery_target=target_mm if recover_collision else None)
+        self._ensure_desk_is_stored(desk_id)
         return desk_id
 
-    def _ensure_desk_is_stored(self, desk_id, *, recovery_target=None):
+    def _ensure_desk_is_stored(self, desk_id):
         """
         Verify the desk is available and ensure its identity is stored first.
         desk_commands references desk(desk_id); save missing identities without
@@ -290,26 +290,7 @@ class DeskWorkflow:
             # Check current availability even when the identity is already stored.
             record = self.api.get_desk(self.base_url, self.api_key, desk_id)
             health = classify_faults(record["state"])
-            recovery = recovery_target is not None
-            if recovery:
-                # The supplied simulator clears a latched collision on movement.
-                # Only an explicit, small recovery move may bypass that one fault.
-                state = record["state"]
-                allowed = (
-                    state.get("isAntiCollision") is True
-                    and str(state.get("status", "")).strip().lower() == "collision"
-                    and all(state.get(flag) is False for flag in (
-                        "isPositionLost", "isOverloadProtectionUp", "isOverloadProtectionDown"))
-                    and state.get("speed_mms") == 0
-                    and 0 < abs(recovery_target - state["position_mm"]) <= 10
-                )
-                self.readings.save_desk(record)
-                if not allowed:
-                    raise WorkflowError(
-                        "Recovery requires a stationary collision-only desk and a move of at most 10 mm.",
-                        reason="recovery_unavailable",
-                    )
-            if health.blocks_movement and not recovery:
+            if health.blocks_movement:
                 # keep the evidence even though no command will be sent
                 self.readings.save_desk(record)
                 reason = "desk_fault" if health.classification == "faulty" else "desk_uncertain"

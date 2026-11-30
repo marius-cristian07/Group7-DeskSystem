@@ -46,46 +46,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.commands.mock_calls, [])
         self.connect.assert_not_called()
 
-    def test_explicit_collision_recovery_saves_fault_and_checks_actual_outcome(self):
-        self.record["state"].update(isAntiCollision=True, status="Collision", speed_mms=0)
-        target = self.record["state"]["position_mm"] - 10
-        followup = sample_desk()
-        followup["state"].update(position_mm=target, speed_mms=0)
-        self.api.get_desk.side_effect = [self.record, followup]
-        self.api.set_desk_height.return_value = {"position_mm": target}
-        result = self.workflow.request_height("desk-1", target, recover_collision=True)
-        self.assertEqual(result.outcome, "reached")
-        self.assertEqual(self.readings.save_desk.call_count, 2)
-        self.commands.save_command.assert_called_once_with("desk-1", target, "accepted")
-
-    def test_collision_remains_blocked_without_explicit_recovery(self):
-        self.record["state"].update(isAntiCollision=True, status="Collision", speed_mms=0)
-        with self.assertRaises(WorkflowError):
-            self.workflow.request_height("desk-1", 1000)
-        self.api.set_desk_height.assert_not_called()
-
-    def test_recovery_rejects_other_faults_motion_and_large_or_zero_moves(self):
-        for changes, delta in [
-            ({"isPositionLost": True}, -10),
-            ({"isOverloadProtectionUp": True}, -10),
-            ({"isOverloadProtectionDown": True}, -10),
-            ({"isOverloadProtectionUp": None}, -10),
-            ({"status": "Unknown"}, -10),
-            ({"status": "Error"}, -10),
-            ({"isAntiCollision": False, "status": "Normal"}, -10),
-            ({"speed_mms": 32}, -10), ({}, -11), ({}, 0),
-        ]:
-            with self.subTest(changes=changes, delta=delta):
-                self.record = sample_desk()
-                self.record["state"].update(isAntiCollision=True, status="Collision", speed_mms=0)
-                self.record["state"].update(changes)
-                self.api.get_desk.return_value = self.record
-                with self.assertRaises(WorkflowError) as error:
-                    self.workflow.request_height("desk-1", self.record["state"]["position_mm"] + delta,
-                                                 recover_collision=True)
-                self.assertEqual(error.exception.reason, "recovery_unavailable")
-                self.api.set_desk_height.assert_not_called()
-
     def test_sync_continues_after_a_failed_desk(self):
         self.api.get_desk_ids.return_value = ["first", "second"]
         self.api.get_desk.side_effect = [DeskAPIError("offline"), self.record]
