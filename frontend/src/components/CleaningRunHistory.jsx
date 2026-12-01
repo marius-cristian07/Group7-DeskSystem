@@ -6,9 +6,6 @@ export default function CleaningRunHistory({ runs, timezone, stale }) {
   return (
     <section aria-labelledby="cleaning-runs-title">
       <h3 id="cleaning-runs-title">Run progress and history</h3>
-      <p>Cancel a current movement in the <a href="#movement-warnings">shared movement warnings</a> above.
-        This affects the current occurrence. Disabling a schedule affects future starts and keeps an authorized current return.</p>
-      <p>Cancelling a return warning can leave desks raised. Inspect their positions before arranging a safe return.</p>
       {!runs.length && <p>No cleaning runs have been reported.</p>}
       {runs.map((run) => {
         const problems = runProblems(run);

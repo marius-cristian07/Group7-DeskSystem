@@ -133,7 +133,7 @@ def stop_processes(processes):
         process.stdout.close()
 
 
-def main(*, stable_simulator=False):
+def main(*, stable_simulator=False, stable_desks=2):
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, signal.default_int_handler)
     # Vite prints Unicode symbols that older Windows terminal encodings reject.
@@ -157,8 +157,8 @@ def main(*, stable_simulator=False):
         frontend_env = {**common_env, "VITE_API_BASE_URL": f"http://127.0.0.1:{BACKEND_PORT}"}
         simulator_command = [python, str(ROOT / "DeskSystemPROJECT/dev_simulator.py"), "--port", str(SIMULATOR_PORT)]
         if stable_simulator:
-            simulator_command.append("--stable-simulator")
-            print("Stable simulator: two fresh desks, simulated users off, no random collisions or power-offs.")
+            simulator_command += ["--stable-simulator", "--desks", str(stable_desks)]
+            print(f"Stable simulator: {stable_desks} fresh desks, simulated users off, no random collisions or power-offs.")
         services = [
             (
                 "simulator",
@@ -204,4 +204,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stable-simulator", action="store_true",
                         help="Start two fresh desks for repeatable group movements.")
-    raise SystemExit(main(stable_simulator=parser.parse_args().stable_simulator))
+    parser.add_argument("--stable-desks", type=int, metavar="N",
+                        help="With --stable-simulator: number of fresh desks, 2 to 50 (default 2).")
+    arguments = parser.parse_args()
+    if arguments.stable_desks is not None and not arguments.stable_simulator:
+        parser.error("--stable-desks needs --stable-simulator")
+    if arguments.stable_desks is not None and not 2 <= arguments.stable_desks <= 50:
+        parser.error("--stable-desks must be between 2 and 50")
+    raise SystemExit(main(stable_simulator=arguments.stable_simulator, stable_desks=arguments.stable_desks or 2))

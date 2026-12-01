@@ -45,13 +45,7 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
       <WarningPanel feed={feed} names={names} />
       <GroupHeightControl selected={groupIds} names={names} available={available} ready={ready}
         onSelect={setGroupIds} locked={locked} onLock={setLocked} />
-      <h2 id="desk-grid-title">
-        Desk grid <span className="tag">Preliminary view</span>
-      </h2>
-      <p className="dashboard__note">
-        Cards are listed in the order the backend returns the desks. Their positions do not show
-        where the desks are in the office, because the API has no desk locations yet.
-      </p>
+      <h2 id="desk-grid-title">Desk grid</h2>
 
       <ul className="summary" aria-label="Summary">
         <li>{counts.total} desk{counts.total === 1 ? '' : 's'}</li>
