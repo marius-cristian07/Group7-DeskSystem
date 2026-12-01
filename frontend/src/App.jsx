@@ -19,7 +19,6 @@ export default function App() {
     <main className="app">
       <header className="app__header">
         <h1>Desk System</h1>
-        <a className="recovery-link" href="#recovery-title">Faults and recovery</a>
         {/* Keep the update time visible while a background refresh is running.
             lastUpdated distinguishes the first load from a background refresh. */}
         <p className="app__updated">

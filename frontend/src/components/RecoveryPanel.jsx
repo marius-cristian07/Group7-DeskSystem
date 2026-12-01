@@ -137,8 +137,8 @@ export default function RecoveryPanel({ catalogue, desks, runs, liveError, lastU
       {[r.raise_operation_id, r.return_operation_id].filter(Boolean).map(id => <LinkedOperation key={id} id={id} deskName={deskName} />)}
     </>, true);
   }
-  return <section className="recovery" aria-labelledby="recovery-title">
-    <h2 id="recovery-title">Faults and recovery</h2>
+    return <details className="recovery">
+    <summary id="recovery-title">Faults and recovery</summary>
     <h3>Current desk health</h3>
     {liveError ? <p>Live data unavailable. Current health is unknown.</p> : !lastUpdated ? <p>Checking live desks…</p> :
       problems.length ? <ul>{problems.map(d => <li key={d.desk_id}>{deskName(d.desk_id)} · {d.fault_codes?.length ?
@@ -167,5 +167,5 @@ export default function RecoveryPanel({ catalogue, desks, runs, liveError, lastU
           Page {offset / 20 + 1}
           <button disabled={data.next_offset == null} onClick={() => { setSelected(null); setOffset(data.next_offset); }}>Next</button></div>}
       </>}
-  </section>;
+  </details>;
 }

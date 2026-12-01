@@ -45,7 +45,7 @@ export default function CleaningSchedules({ desks, desksUnavailable, feed }) {
   return (
     <section className="cleaning" aria-labelledby="cleaning-title">
       <div className="cleaning-heading">
-        <div><h2 id="cleaning-title">Cleaning schedules</h2><p>Configure daily cleaning heights and sitting return times.</p></div>
+        <div><h2 id="cleaning-title">Cleaning schedules</h2></div>
         <div className="cleaning-actions">
           <button type="button" disabled={busy || loading} onClick={refresh}>Refresh schedules</button>
           <button type="button" disabled={!data || Boolean(error) || busy || Boolean(editor)} onClick={() => setEditor({ new: true })}>New schedule</button>
@@ -57,7 +57,6 @@ export default function CleaningSchedules({ desks, desksUnavailable, feed }) {
       {message && <p className="notice" role="status">{message}</p>}
       {data && <>
         {!data.scheduler_enabled && <p className="notice" role="status">Automatic cleaning is paused on the server. You can manage schedules; planned times will not trigger movement until the scheduler is enabled.</p>}
-        <p>Facility timezone: <strong>{data.timezone}</strong>. Monitoring refreshes every five seconds.</p>
         {desksUnavailable && <p className="notice notice--error" role="alert">Desk data is unavailable. Restore the desk connection to change desk selections and save schedules.</p>}
         {editor && <CleaningScheduleForm key={editor.new ? 'new' : editor.schedule_id} schedule={editor.new ? null : editor}
           desks={desks} timezone={data.timezone} limits={data.height_limits_mm} busy={busy}
