@@ -1,20 +1,16 @@
 import { useState, useEffect } from 'react';
 import { summarize, hasError } from '../utils/deskStatus';
 import GroupHeightControl from './GroupHeightControl';
-import { OperationProgress, isWarning, isMovingGroup } from './GroupOperations';
+import { OperationProgress } from './GroupOperations';
 import DeskCard from './DeskCard';
 import StoredDesks from './StoredDesks';
-import DeskDetails from './DeskDetails';
 
-export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError, feed }) {
-  // Remember the ID, not the desk object: the object is replaced at every refresh.
-  const [selectedId, setSelectedId] = useState(null);
+export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError, feed, reserved, onSelectDesk }) {
   const [groupIds, setGroupIds] = useState([]);
   const [locked, setLocked] = useState(false);
   const [names, setNames] = useState({});
-  const reserved = new Set(feed.operations.filter(op => isWarning(op) || isMovingGroup(op)).flatMap(op => op.desk_ids));
   const ready = Boolean(lastUpdated && !liveError && feed.updated && !feed.error);
-  const available = desks.filter(desk => !hasError(desk) && !reserved.has(desk.desk_id)).map(desk => desk.desk_id);
+  const available = desks.filter(desk => !availabilityLabel(desk, ready, reserved)).map(desk => desk.desk_id);
   const offline = Object.keys(names).filter(id => !desks.some(desk => desk.desk_id === id));
   const counts = summarize(desks);
   useEffect(() => {
@@ -43,24 +39,14 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
       <ul className="desk-grid" aria-label="Desks">
         {/* The ID lets React match cards across refreshes. */}
         {desks.map((desk) => (
-          <DeskCard key={desk.desk_id} desk={desk} onSelect={setSelectedId}
+          <DeskCard key={desk.desk_id} desk={desk} onSelect={onSelectDesk}
             selected={groupIds.includes(desk.desk_id)} onToggle={() => toggle(desk.desk_id)}
             locked={locked} unavailable={availabilityLabel(desk, ready, reserved)} />
         ))}
       </ul>
       {offline.length > 0 && <p>{lastUpdated ? 'Offline' : 'Availability unconfirmed'}: {offline.map(id => `${names[id]} (${id})`).join(', ')}</p>}
-      <StoredDesks catalogue={catalogue} desks={desks} lastUpdated={lastUpdated} liveError={liveError} onSelect={setSelectedId} disabled={false} />
+      <StoredDesks catalogue={catalogue} desks={desks} lastUpdated={lastUpdated} liveError={liveError} onSelect={onSelectDesk} disabled={false} />
       <OperationProgress operations={feed.operations} names={names} />
-
-      {selectedId !== null && (
-        <DeskDetails
-          deskId={selectedId}
-          desk={liveError ? undefined : desks.find((desk) => desk.desk_id === selectedId)}
-          lastUpdated={lastUpdated}
-          movementBlocked={reserved.has(selectedId)}
-          onClose={() => setSelectedId(null)}
-        />
-      )}
     </section>
   );
 }
@@ -70,5 +56,6 @@ function availabilityLabel(desk, ready, reserved) {
   if (desk.online === false) return 'Unavailable · ' + desk.status;
   if (hasError(desk)) return 'Unavailable · desk error';
   if (reserved.has(desk.desk_id)) return 'Unavailable · group in progress';
+  if (desk.movement_reserved || desk.speed_mms) return 'Unavailable · desk movement in progress';
   return '';
 }

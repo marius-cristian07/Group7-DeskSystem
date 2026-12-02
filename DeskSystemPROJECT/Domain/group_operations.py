@@ -317,6 +317,10 @@ class GroupOperationService:
 
     # ---------- reservations: one active movement per desk ----------
 
+    def reserved_desk_ids(self):
+        with self._lock:
+            return set(self._reserved)
+
     def _reserve(self, desk_ids, owner, group, suffix):
         with self._lock:
             busy = []

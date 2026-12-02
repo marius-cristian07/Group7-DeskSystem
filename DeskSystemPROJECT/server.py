@@ -186,14 +186,22 @@ def stored_desk_catalogue():
     return {"desks": list_stored_desks()}
 
 
+def _live_desks():
+    rows = app.state.fleet.snapshot()
+    reserved = app.state.group_service.reserved_desk_ids()
+    for row in rows:
+        row["movement_reserved"] = row["desk_id"] in reserved
+    return rows
+
+
 @app.get("/api/desks", dependencies=[Depends(admin)])
 def list_desks():
-    return app.state.fleet.snapshot()
+    return _live_desks()
 
 
 @app.get("/api/desks/{desk_id}", dependencies=[Depends(desk_access)])
 def get_desk_state(desk_id: str):
-    for desk in app.state.fleet.snapshot():
+    for desk in _live_desks():
         if desk["desk_id"] == desk_id:
             return desk
     raise HTTPException(404, "Desk not found.")

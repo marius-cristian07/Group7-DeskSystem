@@ -124,6 +124,8 @@ class Fleet:
                     row["health"],
                     tuple(row["fault_codes"]),
                     record["usage"]["activationsCounter"],
+                    # Save the settled height as soon as the desk stops.
+                    row["position_mm"] if row["speed_mms"] == 0 else None,
                 )
                 last_save, last_signature = self._last_save.get(desk_id, (0, None))
                 if persist and (

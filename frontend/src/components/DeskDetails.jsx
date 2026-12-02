@@ -13,7 +13,7 @@ import StateBadge from './StateBadge';
 import DeskHistory from './DeskHistory';
 import HeightControl from './HeightControl';
 
-export default function DeskDetails({ deskId, desk, lastUpdated, movementBlocked = false, onClose }) {
+export default function DeskDetails({ deskId, desk, lastUpdated, movementBlocked, onClose, children }) {
   const dialogRef = useRef(null);
 
   // Open as a modal as soon as the component appears. Closing the dialog through
@@ -52,6 +52,7 @@ export default function DeskDetails({ deskId, desk, lastUpdated, movementBlocked
           </button>
         </header>
 
+        {children}
         {desk ? (
           <>
             <StateBadge state={getDeskState(desk)} movement={movement} />
@@ -82,7 +83,7 @@ export default function DeskDetails({ deskId, desk, lastUpdated, movementBlocked
             {desk.online === false ? <p>Movement unavailable while the desk is offline. Last seen {desk.last_seen_at ? new Date(desk.last_seen_at).toLocaleString() : 'unknown'}.</p> :
               hasError(desk) ? <p>Movement unavailable while the desk reports a problem.</p> :
               movementBlocked ? <p>Movement controls are unavailable while this desk is in a group operation.</p> :
-              <HeightControl key={deskId} desk={desk} />}
+              <HeightControl key={deskId} desk={desk} disabled={desk.movement_reserved || Boolean(desk.speed_mms)} />}
 
             <h3>Recent errors</h3>
             {(desk.last_errors || []).length === 0 ? (
@@ -120,7 +121,8 @@ export default function DeskDetails({ deskId, desk, lastUpdated, movementBlocked
             connection to the backend was lost. They will appear here again when the desk reports in.
           </p>
         )}
-        <DeskHistory key={deskId} deskId={deskId} deskName={desk?.name || deskId} />
+        <DeskHistory key={deskId} deskId={deskId} deskName={desk?.name || deskId}
+          settledHeight={desk?.online && !desk.speed_mms ? desk.position_mm : null} />
       </div>
     </dialog>
   );

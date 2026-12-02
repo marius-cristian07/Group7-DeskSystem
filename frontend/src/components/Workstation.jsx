@@ -67,7 +67,8 @@ export default function Workstation({ me, refresh, stale }) {
   const reading = useSavedResource(me.desk_id ? '/api/desks/' + encodeURIComponent(me.desk_id) : null, 0, 1000);
   const action = useAction();
   const desk = reading.data;
-  const blocked = stale || !desk || Boolean(reading.error) || desk.online === false || hasError(desk);
+  const movementInProgress = desk?.movement_reserved || Boolean(desk?.speed_mms);
+  const blocked = stale || !desk || Boolean(reading.error) || hasError(desk) || movementInProgress;
   return <>{me.desk_id && <MyWarnings key={me.desk_id} deskId={me.desk_id} />}
     {me.desk_id && me.reminder_active && <section className="nudge panel"><h2>Time to stand up</h2>
       <p>You have been sitting for {Math.floor(me.sitting_seconds / 60)} minutes.</p>
@@ -80,6 +81,7 @@ export default function Workstation({ me, refresh, stale }) {
         <div><span>Posture</span><strong>{stale || reading.error ? 'Unknown' : me.posture || 'Unknown'}</strong></div>
         <div><span>Continuous sitting</span><strong>{Math.floor((me.sitting_seconds || 0) / 60)} min</strong></div></div>
       {reading.error && <p role="alert">{reading.error}</p>}{desk && hasError(desk) && <p role="alert">Desk unavailable · {desk.status}</p>}
+      {movementInProgress && <p role="status">Desk movement in progress.</p>}
       <div className="button-row"><button className="primary" disabled={blocked || action.busy} onClick={() => action.perform(() => moveDesk(me.desk_id, me.sitting_mm))}>Sit · {me.sitting_mm} mm</button>
         <button className="primary" disabled={blocked || action.busy} onClick={() => action.perform(() => moveDesk(me.desk_id, me.standing_mm))}>Stand · {me.standing_mm} mm</button>
         <button disabled={action.busy} onClick={() => action.perform(async () => { await sendJson('/api/claim', 'DELETE'); setEditing(false); refresh(); })}>Release desk</button></div></section>}
