@@ -1,56 +1,50 @@
-import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
-import httpx
-import psycopg
 from fastapi import FastAPI
 
 from DeskSystemPROJECT.config import Settings
+from DeskSystemPROJECT.Data.clock import SystemClock
+from DeskSystemPROJECT.Data.database import Database
+from DeskSystemPROJECT.Data.unit_of_work import SqlUnitOfWork
+from DeskSystemPROJECT.Data.wifi2ble_client import Wifi2BleClient
+from DeskSystemPROJECT.Domain.monitoring_service import MonitoringService
 from DeskSystemPROJECT.UI.routes.health import HealthChecks, create_health_router
-
-logger = logging.getLogger(__name__)
-
-# httpx logs every request URL at INFO, and the simulator URL contains the API key.
-logging.getLogger("httpx").setLevel(logging.WARNING)
-
-SIMULATOR_TIMEOUT_SECONDS = 2
+from DeskSystemPROJECT.workers import Workers
 
 
-def check_database(database_url: str) -> bool:
-    # DATABASE_URL uses the SQLAlchemy form; psycopg wants a plain libpq URL.
-    conninfo = database_url.replace("postgresql+psycopg://", "postgresql://", 1)
-    try:
-        with psycopg.connect(conninfo, connect_timeout=2) as connection:
-            connection.execute("SELECT 1")
-        return True
-    except Exception as error:
-        # Only the type: the message can contain the host and user.
-        logger.warning("Database health check failed: %s", type(error).__name__)
-        return False
-
-
-def check_simulator(simulator_url: str, api_key: str) -> bool:
-    url = f"{simulator_url.rstrip('/')}/api/v2/{api_key}/desks"
-    try:
-        response = httpx.get(url, timeout=SIMULATOR_TIMEOUT_SECONDS)
-        return response.status_code == 200 and isinstance(response.json(), list)
-    except Exception as error:
-        # Only the type: httpx error messages contain the URL, and the URL contains the key.
-        logger.warning("Simulator health check failed: %s", type(error).__name__)
-        return False
-
-
-def create_app(settings: Settings | None = None, checks: HealthChecks | None = None) -> FastAPI:
-    if checks is None:
+def create_app(
+    settings: Settings | None = None,
+    checks: HealthChecks | None = None,
+    start_workers: bool = True,
+) -> FastAPI:
+    workers: Workers | None = None
+    if checks is None or start_workers:
         settings = settings or Settings()
-        database_url = settings.database_url.get_secret_value()
-        simulator_url = settings.simulator_url
-        api_key = settings.simulator_api_key.get_secret_value()
-        checks = HealthChecks(
-            database=lambda: check_database(database_url),
-            simulator=lambda: check_simulator(simulator_url, api_key),
-        )
+        database = Database(settings.database_url.get_secret_value())
+        gateway = Wifi2BleClient(settings.simulator_url, settings.simulator_api_key.get_secret_value())
+        if checks is None:
+            checks = HealthChecks(database=database.ping, simulator=gateway.ping)
+        if start_workers:
+            monitoring = MonitoringService(
+                gateway=gateway,
+                uow_factory=lambda: SqlUnitOfWork(database.session_factory),
+                clock=SystemClock(),
+                heartbeat_s=settings.reading_heartbeat_seconds,
+            )
+            workers = Workers(monitoring, settings.poll_interval_seconds)
 
-    app = FastAPI(title="Smart Office Desk Coordination")
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if workers is not None:
+            workers.start()
+        try:
+            yield
+        finally:
+            if workers is not None:
+                workers.stop()
+
+    app = FastAPI(title="Smart Office Desk Coordination", lifespan=lifespan)
     app.include_router(create_health_router(checks), prefix="/api")
     return app
 

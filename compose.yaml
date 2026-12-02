@@ -39,6 +39,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://office:${DB_PASSWORD}@database:5432/smartoffice
       SIMULATOR_URL: http://simulator:8000
+      TEST_DATABASE_URL: postgresql+psycopg://office:${DB_PASSWORD}@database:5432/smartoffice_test
     ports:
       - "8000:8000"
     volumes:
