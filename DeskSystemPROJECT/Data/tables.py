@@ -32,6 +32,30 @@ ERROR_KIND_VALUES = (
     "offline",
 )
 ROLE_VALUES = ("user", "manager")
+BATCH_KIND_VALUES = (
+    "manual",
+    "group",
+    "recovery",
+    "cleaning_raise",
+    "cleaning_return",
+    "standup_raise",
+    "standup_return",
+)
+BATCH_STATE_VALUES = (
+    "queued",
+    "pending_delivery",
+    "countdown",
+    "awaiting_clear",
+    "dispatching",
+    "executing",
+    "completed",
+    "partial",
+    "failed",
+    "unverified",
+    "cancelled",
+    "blocked",
+)
+COMMAND_STATE_VALUES = ("pending", "executing", "completed", "failed", "unverified", "cancelled", "blocked")
 
 
 def one_of(column: str, values: tuple[str, ...]) -> str:
@@ -132,4 +156,62 @@ sessions = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("expires_at", DateTime(timezone=True), nullable=False),
     Index("ix_sessions_expires_at", "expires_at"),
+)
+
+desk_claims = Table(
+    "desk_claims",
+    metadata,
+    Column("claim_id", Integer, Identity(), primary_key=True),
+    Column("user_id", Integer, ForeignKey("users.user_id"), nullable=False),
+    Column("desk_id", Text, ForeignKey("desks.desk_id"), nullable=False),
+    Column("claimed_at", DateTime(timezone=True), nullable=False),
+    Column("released_at", DateTime(timezone=True)),
+    Column("release_reason", Text),
+    Index("uq_desk_claims_active_desk", "desk_id", unique=True, postgresql_where=text("released_at IS NULL")),
+    Index("uq_desk_claims_active_user", "user_id", unique=True, postgresql_where=text("released_at IS NULL")),
+)
+
+movement_batches = Table(
+    "movement_batches",
+    metadata,
+    Column("batch_id", Integer, Identity(), primary_key=True),
+    Column("kind", Text, nullable=False),
+    Column("zone", Text, nullable=False),
+    Column("requested_by", Integer, ForeignKey("users.user_id")),
+    Column("requires_warning", Boolean, nullable=False),
+    Column("state", Text, nullable=False),
+    Column("state_reason", Text),
+    Column("pico_id", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("delivery_deadline_at", DateTime(timezone=True)),
+    Column("delivered_at", DateTime(timezone=True)),
+    Column("countdown_ends_at", DateTime(timezone=True)),
+    Column("clear_deadline_at", DateTime(timezone=True)),
+    Column("dispatched_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+    CheckConstraint(one_of("kind", BATCH_KIND_VALUES), name="ck_movement_batches_kind"),
+    CheckConstraint(one_of("state", BATCH_STATE_VALUES), name="ck_movement_batches_state"),
+)
+
+desk_commands = Table(
+    "desk_commands",
+    metadata,
+    Column("command_id", Integer, Identity(), primary_key=True),
+    Column("batch_id", Integer, ForeignKey("movement_batches.batch_id"), nullable=False),
+    Column("desk_id", Text, ForeignKey("desks.desk_id"), nullable=False),
+    Column("target_height_mm", Integer, nullable=False),
+    Column("accepted_height_mm", Integer),
+    Column("state", Text, nullable=False),
+    Column("state_reason", Text),
+    Column("sent_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+    CheckConstraint(one_of("state", COMMAND_STATE_VALUES), name="ck_desk_commands_state"),
+    # The database, not only the service, guarantees one moving command per desk.
+    Index(
+        "uq_desk_commands_active_desk",
+        "desk_id",
+        unique=True,
+        postgresql_where=text("state IN ('pending', 'executing')"),
+    ),
+    Index("ix_desk_commands_batch", "batch_id"),
 )

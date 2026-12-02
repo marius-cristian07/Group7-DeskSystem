@@ -2,8 +2,8 @@ from datetime import datetime, timedelta
 
 from DeskSystemPROJECT.Domain import desk_rules
 from DeskSystemPROJECT.Domain.errors import Conflict, Forbidden, Invalid, NotFound
-from DeskSystemPROJECT.Domain.models import ClaimView, Desk, DeskError, DeskView, Reading, Role, User
-from DeskSystemPROJECT.Domain.ports import Clock, UowFactory
+from DeskSystemPROJECT.Domain.models import Claim, ClaimView, Desk, DeskError, DeskView, Reading, Role, User
+from DeskSystemPROJECT.Domain.ports import Clock, UnitOfWork, UowFactory
 
 HISTORY_HOURS_MAX = 168
 HISTORY_LIMIT_MAX = 2000
@@ -23,9 +23,21 @@ class DeskService:
         self._clock = clock
         self._stale_after = timedelta(seconds=stale_after_s)
 
-    def _view(self, desk: Desk, now: datetime) -> DeskView:
+    def _view(
+        self, viewer: User, desk: Desk, claim: Claim | None, active_batch_id: int | None, now: datetime
+    ) -> DeskView:
         # A desk never read has no age to trust, so it counts as stale (fail closed).
         stale = desk.last_seen_at is None or now - desk.last_seen_at > self._stale_after
+        if claim is None:
+            claim_view = FREE
+        else:
+            is_me = claim.user_id == viewer.user_id
+            claim_view = ClaimView(
+                claimed=True,
+                is_me=is_me,
+                # Other users only learn that the desk is taken, not by whom.
+                user_name=claim.user_name if is_me or viewer.role == Role.MANAGER else None,
+            )
         return DeskView(
             desk_id=desk.desk_id,
             name=desk.name,
@@ -41,26 +53,34 @@ class DeskService:
             min_height_mm=desk.min_height_mm,
             max_height_mm=desk.max_height_mm,
             last_seen_at=desk.last_seen_at,
-            claim=FREE,  # claims arrive in stage 05
-            active_batch_id=None,
+            claim=claim_view,
+            active_batch_id=active_batch_id,
         )
 
-    def _claimed_desk_ids(self, viewer: User) -> list[str]:
-        # Nobody can hold a claim before stage 05.
-        return []
+    def _views(self, uow: UnitOfWork, viewer: User, desks: list[Desk]) -> list[DeskView]:
+        claims = {claim.desk_id: claim for claim in uow.claims.list_active()}
+        now = self._clock.now()
+        views = []
+        for desk in desks:
+            command = uow.movements.active_command_for_desk(desk.desk_id)
+            batch_id = command.batch_id if command else None
+            views.append(self._view(viewer, desk, claims.get(desk.desk_id), batch_id, now))
+        return views
+
+    def _claimed_desk_ids(self, uow: UnitOfWork, viewer: User) -> list[str]:
+        claim = uow.claims.active_for_user(viewer.user_id)
+        return [claim.desk_id] if claim else []
 
     def list_desks(self, viewer: User) -> list[DeskView]:
         with self._uow_factory() as uow:
-            desks = uow.desks.list()
-        now = self._clock.now()
-        return [self._view(desk, now) for desk in desks]
+            return self._views(uow, viewer, uow.desks.list())
 
     def get_desk(self, viewer: User, desk_id: str) -> DeskView:
         with self._uow_factory() as uow:
             desk = uow.desks.get(desk_id)
-        if desk is None:
-            raise NotFound("desk_not_found", "Desk not found.")
-        return self._view(desk, self._clock.now())
+            if desk is None:
+                raise NotFound("desk_not_found", "Desk not found.")
+            return self._views(uow, viewer, [desk])[0]
 
     def update_layout(
         self,
@@ -95,8 +115,8 @@ class DeskService:
                 raise Conflict("position_taken", "Another desk already has that position.")
             uow.desks.update_layout(desk_id, new_zone, new_x, new_y)
             updated = uow.desks.get(desk_id)
-        assert updated is not None
-        return self._view(updated, self._clock.now())
+            assert updated is not None
+            return self._views(uow, viewer, [updated])[0]
 
     def history(self, viewer: User, desk_id: str, hours: int, limit: int) -> list[Reading]:
         if not 1 <= hours <= HISTORY_HOURS_MAX:
@@ -107,15 +127,15 @@ class DeskService:
         with self._uow_factory() as uow:
             if uow.desks.get(desk_id) is None:
                 raise NotFound("desk_not_found", "Desk not found.")
-            if viewer.role != Role.MANAGER and desk_id not in self._claimed_desk_ids(viewer):
+            if viewer.role != Role.MANAGER and desk_id not in self._claimed_desk_ids(uow, viewer):
                 raise Forbidden("forbidden", "Claim this desk to see its history.")
             return uow.desks.history(desk_id, since, limit)
 
     def list_errors(self, viewer: User, open_only: bool) -> list[DeskError]:
-        desk_ids = None if viewer.role == Role.MANAGER else self._claimed_desk_ids(viewer)
-        if desk_ids == []:
-            return []
         with self._uow_factory() as uow:
+            desk_ids = None if viewer.role == Role.MANAGER else self._claimed_desk_ids(uow, viewer)
+            if desk_ids == []:
+                return []
             if open_only:
                 return uow.desks.list_unresolved_errors(desk_ids)
             return uow.desks.list_errors(open_only=False, desk_ids=desk_ids)

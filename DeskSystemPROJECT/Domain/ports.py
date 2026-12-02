@@ -6,12 +6,17 @@ from types import TracebackType
 from typing import Protocol
 
 from DeskSystemPROJECT.Domain.models import (
+    BatchKind,
+    BatchState,
+    Claim,
     Desk,
+    DeskCommand,
     DeskError,
     DeskSnapshot,
     ErrorEntry,
     ErrorKind,
     Reading,
+    MovementBatch,
     Role,
     SessionRecord,
     User,
@@ -108,9 +113,69 @@ class UserRepository(Protocol):
     def delete_expired_sessions(self, now: datetime) -> None: ...
 
 
+class ClaimRepository(Protocol):
+    def add(self, user_id: int, desk_id: str, at: datetime) -> Claim:
+        """Raises Conflict("desk_already_claimed") or Conflict("user_already_has_claim") when a
+        unique active-claim index is violated."""
+        ...
+
+    def active_for_desk(self, desk_id: str) -> Claim | None: ...
+
+    def active_for_user(self, user_id: int) -> Claim | None: ...
+
+    def list_active(self) -> list[Claim]: ...
+
+    def release(self, claim_id: int, at: datetime, reason: str) -> None:
+        """Releases the claim unless it is already released."""
+        ...
+
+
+class MovementRepository(Protocol):
+    def create_batch(
+        self,
+        kind: BatchKind,
+        zone: str,
+        requested_by: int | None,
+        requires_warning: bool,
+        state: BatchState,
+        created_at: datetime,
+        targets: Sequence[tuple[str, int]],
+    ) -> MovementBatch:
+        """Stores the batch and one pending command per (desk_id, target_height_mm).
+        Raises Conflict("desk_busy") when a desk already has an active command."""
+        ...
+
+    def get_batch(self, batch_id: int) -> MovementBatch | None: ...
+
+    def lock_batch(self, batch_id: int) -> MovementBatch | None:
+        """Reads the batch with its row locked until the unit ends (SELECT ... FOR UPDATE)."""
+        ...
+
+    def save_batch(self, batch: MovementBatch) -> None:
+        """Writes the batch columns; commands are saved with save_command."""
+        ...
+
+    def save_command(self, command: DeskCommand) -> None: ...
+
+    def active_batches(self) -> list[MovementBatch]:
+        """Batches not yet in a final state, oldest first."""
+        ...
+
+    def batches_for_viewer(
+        self, user_id: int | None, desk_id: str | None, active_only: bool, limit: int
+    ) -> list[MovementBatch]:
+        """Newest first. user_id None means every batch; otherwise batches requested by that
+        user or with a command for desk_id."""
+        ...
+
+    def active_command_for_desk(self, desk_id: str) -> DeskCommand | None: ...
+
+
 class UnitOfWork(Protocol):
     desks: DeskRepository
     users: UserRepository
+    claims: ClaimRepository
+    movements: MovementRepository
 
     def __enter__(self) -> "UnitOfWork": ...
 
