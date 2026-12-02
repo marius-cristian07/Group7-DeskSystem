@@ -435,3 +435,6 @@ venv/
 # Caches and packaging output
 .pytest_cache/
 *.egg-info/
+
+# Frontend build output
+dist/

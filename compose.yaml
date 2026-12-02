@@ -1,0 +1,66 @@
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: smartoffice
+      POSTGRES_USER: office
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U office -d smartoffice"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  simulator:
+    build:
+      context: .
+      dockerfile: docker/simulator.Dockerfile
+    command: ["--port", "8000", "--desks", "6", "--log-level", "WARNING",
+              "--desk-collision-chance", "${SIM_COLLISION_CHANCE:-0}",
+              "--desk-poweroff-chance", "${SIM_POWEROFF_CHANCE:-0}"]
+    environment:
+      SIM_USER_SIMULATION: ${SIM_USER_SIMULATION:-0}
+      SIM_SEED: ${SIM_SEED:-7}
+    ports:
+      - "127.0.0.1:8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: DeskSystemPROJECT/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://office:${DB_PASSWORD}@database:5432/smartoffice
+      SIMULATOR_URL: http://simulator:8000
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./DeskSystemPROJECT:/app/DeskSystemPROJECT
+    depends_on:
+      database:
+        condition: service_healthy
+      simulator:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    environment:
+      VITE_PROXY_TARGET: http://backend:8000
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ./frontend:/app
+      - frontend_modules:/app/node_modules
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  frontend_modules:
