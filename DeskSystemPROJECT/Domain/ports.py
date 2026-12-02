@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from types import TracebackType
+from typing import Protocol
+
+from DeskSystemPROJECT.Domain.models import Desk, DeskError, DeskSnapshot, ErrorEntry, ErrorKind, Reading
+
+
+class Clock(Protocol):
+    def now(self) -> datetime:
+        """Current time, timezone-aware UTC."""
+        ...
+
+
+class DeskGateway(Protocol):
+    def list_desk_ids(self) -> list[str]: ...
+
+    def get_desk(self, desk_id: str) -> DeskSnapshot: ...
+
+    def set_target(self, desk_id: str, height_mm: int) -> int:
+        """Returns the target the simulator accepted, not the current height."""
+        ...
+
+    def stop_desk(self, desk_id: str) -> int: ...
+
+
+class DeskRepository(Protocol):
+    def list(self) -> list[Desk]: ...
+
+    def get(self, desk_id: str) -> Desk | None: ...
+
+    def upsert(self, desk: Desk) -> None: ...
+
+    def add_reading(self, reading: Reading) -> None: ...
+
+    def last_reading(self, desk_id: str) -> Reading | None: ...
+
+    def history(self, desk_id: str, since: datetime, limit: int) -> list[Reading]:
+        """Readings at or after since, newest first."""
+        ...
+
+    def open_error(self, desk_id: str, kind: ErrorKind, at: datetime) -> None:
+        """Opens an incident unless one of that kind is already open for the desk."""
+        ...
+
+    def clear_error(self, desk_id: str, kind: ErrorKind, at: datetime) -> None:
+        """Clears the open incident of that kind, if there is one."""
+        ...
+
+    def add_error_event(self, desk_id: str, entry: ErrorEntry, at: datetime) -> None:
+        """Stores one lastErrors entry as an error_code event that is already cleared."""
+        ...
+
+    def list_errors(self, open_only: bool, desk_ids: Sequence[str] | None) -> list[DeskError]:
+        """desk_ids None means every desk."""
+        ...
+
+
+class UnitOfWork(Protocol):
+    desks: DeskRepository
+
+    def __enter__(self) -> "UnitOfWork": ...
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Commits on a normal exit, rolls back on an exception."""
+        ...
+
+
+UowFactory = Callable[[], UnitOfWork]

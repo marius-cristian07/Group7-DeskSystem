@@ -47,14 +47,28 @@ The backend runs without auto-reload. After changing backend code:
 Stop with `docker compose stop`; remove the containers with `docker compose down`
 (add `-v` to also delete the database).
 
+## Database
+
+The backend applies the Alembic migrations every time it starts, then polls every desk about
+once a second. To look at the stored state:
+
+```bash
+docker compose exec database psql -U office -d smartoffice -c "select desk_id,height_mm,connectivity,posture from desks"
+```
+
 ## Test
 
 Backend tests run inside the backend container, which has Python 3.12, the pinned packages
-and the environment variables the app needs at import:
+and the environment variables the app needs at import. The repository tests need a separate
+test database. Create it once per database volume:
 
 ```bash
+docker compose exec database createdb -U office smartoffice_test
 docker compose exec backend pytest DeskSystemPROJECT/Tests -q
 ```
+
+The test fixture only accepts a database whose name ends in `_test` and empties its tables
+between tests.
 
 Frontend tests:
 
