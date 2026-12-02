@@ -4,11 +4,13 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from DeskSystemPROJECT.Data.tables import desk_errors, desk_readings, desks
+from DeskSystemPROJECT.Domain.errors import Conflict
 from DeskSystemPROJECT.Domain.models import (
     Connectivity,
     Desk,
@@ -215,3 +217,41 @@ class SqlDeskRepository:
         if desk_ids is not None:
             statement = statement.where(desk_errors.c.desk_id.in_(list(desk_ids)))
         return [_error(row) for row in self._session.execute(statement)]
+
+    def list_unresolved_errors(self, desk_ids: Sequence[str] | None) -> list[DeskError]:
+        statement = (
+            select(desk_errors)
+            .where(or_(desk_errors.c.cleared_at.is_(None), desk_errors.c.acknowledged_at.is_(None)))
+            .order_by(desk_errors.c.first_seen_at.desc(), desk_errors.c.error_id.desc())
+        )
+        if desk_ids is not None:
+            statement = statement.where(desk_errors.c.desk_id.in_(list(desk_ids)))
+        return [_error(row) for row in self._session.execute(statement)]
+
+    def update_layout(self, desk_id: str, zone: str, pos_x: int | None, pos_y: int | None) -> None:
+        statement = (
+            update(desks)
+            .where(desks.c.desk_id == desk_id)
+            .values(zone=zone, pos_x=pos_x, pos_y=pos_y)
+        )
+        # The service checks first; the unique constraint catches two managers at once.
+        try:
+            with self._session.begin_nested():
+                self._session.execute(statement)
+        except IntegrityError as error:
+            if "uq_desks_position" in str(error.orig):
+                raise Conflict("position_taken", "Another desk already has that position.") from None
+            raise
+
+    def get_error(self, error_id: int) -> DeskError | None:
+        row = self._session.execute(
+            select(desk_errors).where(desk_errors.c.error_id == error_id)
+        ).first()
+        return _error(row) if row else None
+
+    def acknowledge_error(self, error_id: int, user_id: int, at: datetime) -> None:
+        self._session.execute(
+            update(desk_errors)
+            .where(desk_errors.c.error_id == error_id, desk_errors.c.acknowledged_at.is_(None))
+            .values(acknowledged_at=at, acknowledged_by=user_id)
+        )

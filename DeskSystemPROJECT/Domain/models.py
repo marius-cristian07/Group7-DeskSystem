@@ -111,3 +111,58 @@ class DeskError:
     cleared_at: datetime | None = None
     acknowledged_at: datetime | None = None
     acknowledged_by: int | None = None
+
+
+class Role(StrEnum):
+    USER = "user"
+    MANAGER = "manager"
+
+
+@dataclass(frozen=True)
+class User:
+    """A person who can sign in. The password hash never leaves the repository in this object."""
+
+    user_id: int
+    name: str
+    email: str
+    role: Role
+    sit_height_mm: int = 720
+    stand_height_mm: int = 1100
+    sit_limit_min: int = 45
+
+
+@dataclass(frozen=True)
+class SessionRecord:
+    token_hash: str
+    user_id: int
+    created_at: datetime
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class ClaimView:
+    claimed: bool = False
+    is_me: bool = False
+    user_name: str | None = None
+
+
+@dataclass(frozen=True)
+class DeskView:
+    """A desk as one viewer sees it: the Desk object of the API contract."""
+
+    desk_id: str
+    name: str
+    zone: str
+    pos_x: int | None
+    pos_y: int | None
+    height_mm: int | None
+    speed_mms: int | None
+    posture: Posture
+    connectivity: Connectivity
+    stale: bool
+    faults: tuple[Fault, ...]
+    min_height_mm: int
+    max_height_mm: int
+    last_seen_at: datetime | None
+    claim: ClaimView
+    active_batch_id: int | None = None

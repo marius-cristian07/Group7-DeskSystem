@@ -3,6 +3,7 @@ from types import TracebackType
 from sqlalchemy.orm import Session, sessionmaker
 
 from DeskSystemPROJECT.Data.repositories.desk_repository import SqlDeskRepository
+from DeskSystemPROJECT.Data.repositories.user_repository import SqlUserRepository
 
 
 class SqlUnitOfWork:
@@ -14,6 +15,7 @@ class SqlUnitOfWork:
     def __enter__(self) -> "SqlUnitOfWork":
         self._session = self._session_factory()
         self.desks = SqlDeskRepository(self._session)
+        self.users = SqlUserRepository(self._session)
         return self
 
     def __exit__(

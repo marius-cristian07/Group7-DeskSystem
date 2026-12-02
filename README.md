@@ -56,6 +56,19 @@ once a second. To look at the stored state:
 docker compose exec database psql -U office -d smartoffice -c "select desk_id,height_mm,connectivity,posture from desks"
 ```
 
+## Accounts
+
+There is no sign-up page. Create the first manager from the command line; the password is
+asked twice and never shown:
+
+```bash
+docker compose exec backend python -m DeskSystemPROJECT.main create-user --role manager --name "Maja" --email maja@example.com
+```
+
+Use `--role user` for an ordinary account. A signed-in manager can also create accounts with
+`POST /api/users` (try it at http://localhost:8000/docs). Sessions last `SESSION_HOURS`
+(default 12) and survive a backend restart.
+
 ## Test
 
 Backend tests run inside the backend container, which has Python 3.12, the pinned packages

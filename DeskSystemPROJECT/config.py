@@ -11,3 +11,5 @@ class Settings(BaseSettings):
     poll_interval_seconds: float = 1
     stale_after_seconds: float = 5
     reading_heartbeat_seconds: float = 60
+    office_timezone: str = "Europe/Copenhagen"
+    session_hours: float = 12

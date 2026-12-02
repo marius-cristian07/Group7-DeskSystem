@@ -5,7 +5,17 @@ from datetime import datetime
 from types import TracebackType
 from typing import Protocol
 
-from DeskSystemPROJECT.Domain.models import Desk, DeskError, DeskSnapshot, ErrorEntry, ErrorKind, Reading
+from DeskSystemPROJECT.Domain.models import (
+    Desk,
+    DeskError,
+    DeskSnapshot,
+    ErrorEntry,
+    ErrorKind,
+    Reading,
+    Role,
+    SessionRecord,
+    User,
+)
 
 
 class Clock(Protocol):
@@ -54,12 +64,53 @@ class DeskRepository(Protocol):
         ...
 
     def list_errors(self, open_only: bool, desk_ids: Sequence[str] | None) -> list[DeskError]:
-        """desk_ids None means every desk."""
+        """open_only means not cleared. desk_ids None means every desk."""
         ...
+
+    def list_unresolved_errors(self, desk_ids: Sequence[str] | None) -> list[DeskError]:
+        """Errors not cleared or not acknowledged, newest first. desk_ids None means every desk."""
+        ...
+
+    def update_layout(self, desk_id: str, zone: str, pos_x: int | None, pos_y: int | None) -> None:
+        """Raises Conflict("position_taken") when another desk already has the position."""
+        ...
+
+    def get_error(self, error_id: int) -> DeskError | None: ...
+
+    def acknowledge_error(self, error_id: int, user_id: int, at: datetime) -> None:
+        """Sets the acknowledgement unless the error already has one."""
+        ...
+
+
+class UserRepository(Protocol):
+    def add(self, name: str, email: str, password_hash: str, role: Role) -> User:
+        """Raises Conflict("email_taken") when the email exists in any letter case."""
+        ...
+
+    def get(self, user_id: int) -> User | None: ...
+
+    def get_credentials(self, email: str) -> tuple[User, str] | None:
+        """The user and their stored password hash, looked up case-insensitively."""
+        ...
+
+    def list(self) -> list[User]: ...
+
+    def update_preferences(
+        self, user_id: int, sit_height_mm: int, stand_height_mm: int, sit_limit_min: int
+    ) -> User: ...
+
+    def add_session(self, session: SessionRecord) -> None: ...
+
+    def get_session(self, token_hash: str) -> SessionRecord | None: ...
+
+    def delete_session(self, token_hash: str) -> None: ...
+
+    def delete_expired_sessions(self, now: datetime) -> None: ...
 
 
 class UnitOfWork(Protocol):
     desks: DeskRepository
+    users: UserRepository
 
     def __enter__(self) -> "UnitOfWork": ...
 
