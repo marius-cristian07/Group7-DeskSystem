@@ -62,7 +62,7 @@ The proposal ends with sprint 8 on **13 December**. This leaves 11 days. The dat
 | [x] | 01 [Skeleton, layers, Docker](stages/stage-01-skeleton.md) | `docker compose up` starts four services | Thu 3 Dec |
 | [x] | 02 [Desk data and monitoring](stages/stage-02-monitoring.md) | Simulator readings stored in PostgreSQL | Fri 4 Dec |
 | [x] | 03 [Accounts and read API](stages/stage-03-accounts-api.md) | Login with two roles, desk API | Sat 5 Dec |
-| [ ] | 04 [Dashboard](stages/stage-04-dashboard.md) | Live floor plan in the browser | Sat 5 Dec |
+| [x] | 04 [Dashboard](stages/stage-04-dashboard.md) | Live floor plan in the browser | Sat 5 Dec |
 | [ ] | 05 [Claims and manual control](stages/stage-05-claims-control.md) | User claims a desk and moves it | Sun 6 Dec |
 | [ ] | 06 [Warnings, cancellation, mock Pico](stages/stage-06-safety.md) | Group move only after warning and clearance | Mon-Tue 7-8 Dec |
 | [ ] | 07 [Pico W firmware](stages/stage-07-firmware.md) | Real LED, buzzer and button | Wed 9 Dec |
