@@ -41,8 +41,11 @@ frontend/src/components/HeightControls.test.jsx
   command: (1) fresh `get_desk` outside a transaction; (2) transaction: lock batch, precheck,
   mark command `executing` with `sent_at` or `blocked`; (3) `set_target` outside a
   transaction; (4) transaction: store accepted height, or `failed`/`rejected`; on
-  `GatewayOutcomeUnknown` leave it `executing`. Then evaluate `executing` commands from the
-  stored desk rows with the rules in section 5 and set the batch result.
+  `GatewayOutcomeUnknown` leave it `executing`; (5) if the accepted height differs from the
+  request, the command is already committed as `failed` (`rejected`) in step 4, then
+  `stop_desk` is called once outside a transaction and never retried, even if it fails.
+  Then evaluate `executing` commands from the stored desk rows with the rules in section 5
+  and set the batch result.
 - Repository: `lock_batch`, `create_batch`, `save_batch`, `save_command`, `active_batches`,
   `batches_for_viewer`, `active_command_for_desk`. A violation of the unique active command
   index becomes `Conflict("desk_busy")`.
@@ -60,7 +63,9 @@ frontend/src/components/HeightControls.test.jsx
 - `test_movement_engine.py` with fakes: completed; stopped short; fault during movement calls
   `stop_desk` exactly once; rejected; unknown outcome later confirmed; unknown outcome ->
   `unverified` and `set_target` called only once; precheck blocks a desk that became faulty;
-  restart rules; clamped acceptance different from request -> `failed` (`rejected`).
+  restart rules; clamped acceptance different from request -> `failed` (`rejected`) and
+  `stop_desk` called exactly once; a failed stop after clamping is not retried and the
+  command stays `failed` (`rejected`).
 - `test_movement_repository.py` (database): second active command for a desk raises.
 
 ## Reference (read only)

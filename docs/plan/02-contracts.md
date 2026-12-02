@@ -85,9 +85,9 @@ Roles: **A** any signed-in user, **M** manager, **-** public.
 | `GET /errors?open=true` | A: own desk, M: all | | `[DeskError]` | | 03 |
 | `POST /errors/{id}/acknowledge` | M | | `DeskError` | | 03 |
 | `POST /desks/{id}/claim` | A | | `201 Desk` | `desk_already_claimed`, `user_already_has_claim` 409 | 05 |
-| `DELETE /desks/{id}/claim` | claimant or M | | `204` | `not_claimed` 409 | 05 |
+| `DELETE /desks/{id}/claim` | claimant or M | | `204` | `forbidden` 403 (another user's claim, not a manager), `not_claimed` 409 | 05 |
 | `POST /desks/{id}/move` | claimant | `{target_height_mm}` | `202 Batch` (manual) | `not_your_desk` 403, `desk_busy`, `desk_unavailable`, `desk_faulty` 409, `height_out_of_range` 422 | 05 |
-| `GET /movements?active=true`, `GET /movements/{id}` | A: batches touching own desk or requested by self, M: all | | `[Batch]` / `Batch` | | 05 |
+| `GET /movements?active=true`, `GET /movements/{id}` | A: batches touching own desk or requested by self, M: all | | `[Batch]` / `Batch` | `batch_not_found` 404 (also for a batch the viewer may not see) | 05 |
 | `POST /movements` | M | `{target_height_mm, zone}` or `{target_height_mm, desk_ids}` | `202 {"batches":[Batch]}`, one per zone | `no_eligible_desks` 409 | 06 |
 | `POST /movements/{id}/cancel` | requester or M | | `200 Batch` | `too_late` 409 | 06 |
 | `POST /commands/{id}/cancel` | claimant of that desk or M | | `200 Batch` | `too_late` 409 | 06 |
@@ -210,7 +210,8 @@ Cancelling the last pending command cancels the batch.
 
 Precheck for each command, immediately before sending, using a fresh simulator read:
 desk reachable; reading no older than `STALE_AFTER_SECONDS`; no fault (a `recovery` batch
-ignores only `anti_collision`); target integer within the desk limits. Failure -> `blocked`.
+ignores only `anti_collision`); target integer within the desk limits; for a `manual` batch,
+the requester still holds the claim (`not_claimed`). Failure -> `blocked`.
 
 Result of a sent command:
 
@@ -218,7 +219,12 @@ Result of a sent command:
   target, no fault.
 - `failed`: a fault appears (`desk_fault`, engine calls `stop_desk` once; `recovery`
   ignores `anti_collision` for the first 3 s); or more than 5 s after sending the desk is at
-  speed 0 away from the target (`stopped_short`); or the gateway rejected it (`rejected`).
+  speed 0 away from the target (`stopped_short`); or the gateway rejected it (`rejected`);
+  or the connection failed and the request never reached the simulator (`not_sent`), which
+  is never resent.
+  An accepted height different from the requested one (silent clamping) is also `rejected`:
+  the engine commits the failure, then calls `stop_desk` once. The command stays `failed`
+  even if the stop fails; neither the command nor the stop is ever retried or resent.
 - `unverified`: `COMMAND_TIMEOUT_SECONDS` passed, or the send outcome is unknown and the
   readings never confirm it. Never resent.
 
