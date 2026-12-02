@@ -73,7 +73,7 @@ Roles: **A** any signed-in user, **M** manager, **-** public.
 
 | Method and path | Role | Request | Success | Error codes | Stage |
 | --- | --- | --- | --- | --- | --- |
-| `GET /health` | - | | `{"status":"ok","database":"ok","simulator":"ok"\|"unreachable"}` | | 01 |
+| `GET /health` | - | | `{"status":"ok","database":"ok","simulator":"ok"\|"unreachable"}` | database down: `503 {"status":"unavailable","database":"unreachable","simulator":...}` | 01 |
 | `POST /auth/login` | - | `{email,password}` | `200 User` + cookie | `invalid_credentials` 401 | 03 |
 | `POST /auth/logout` | A | | `204` | | 03 |
 | `GET /me` | A | | `User` | | 03 |

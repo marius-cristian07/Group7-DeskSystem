@@ -63,7 +63,7 @@ frontend/src/main.jsx  frontend/src/App.jsx
    --passWithNoTests`).
 6. `.gitattributes`: `* text=auto eol=lf`, and mark `*.png`, `*.uf2` binary. Do not
    renormalise the submodule.
-7. `.dockerignore`: `.git`, `.vs`, `**/.venv`, `**/__pycache__`, `**/node_modules`,
+7. `.dockerignore`: `.git`, `**/.vs`, `**/.venv`, `**/__pycache__`, `**/node_modules`,
    `pico-firmware`, `.env`.
 
 ### `docker/simulator_entry.py` (use exactly this; it was tested natively)
