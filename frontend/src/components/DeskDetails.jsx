@@ -13,7 +13,7 @@ import StateBadge from './StateBadge';
 import DeskHistory from './DeskHistory';
 import HeightControl from './HeightControl';
 
-export default function DeskDetails({ deskId, desk, lastUpdated, onClose }) {
+export default function DeskDetails({ deskId, desk, lastUpdated, movementBlocked = false, onClose }) {
   const dialogRef = useRef(null);
 
   // Open as a modal as soon as the component appears. Closing the dialog through
@@ -58,8 +58,8 @@ export default function DeskDetails({ deskId, desk, lastUpdated, onClose }) {
 
             <dl className="detail-list">
               <div>
-                <dt>Height</dt>
-                <dd>{desk.position_mm} mm</dd>
+                <dt>{desk.online === false ? 'Last known height' : 'Height'}</dt>
+                <dd>{desk.position_mm == null ? 'Unknown' : `${desk.position_mm} mm`}</dd>
               </div>
               <div>
                 <dt>Movement</dt>
@@ -79,7 +79,10 @@ export default function DeskDetails({ deskId, desk, lastUpdated, onClose }) {
               </div>
             </dl>
 
-            {hasError(desk) ? <p>Movement unavailable while the desk reports a problem.</p> : <HeightControl key={deskId} desk={desk} />}
+            {desk.online === false ? <p>Movement unavailable while the desk is offline. Last seen {desk.last_seen_at ? new Date(desk.last_seen_at).toLocaleString() : 'unknown'}.</p> :
+              hasError(desk) ? <p>Movement unavailable while the desk reports a problem.</p> :
+              movementBlocked ? <p>Movement controls are unavailable while this desk is in a group operation.</p> :
+              <HeightControl key={deskId} desk={desk} />}
 
             <h3>Recent errors</h3>
             {(desk.last_errors || []).length === 0 ? (

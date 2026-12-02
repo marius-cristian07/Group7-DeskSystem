@@ -64,7 +64,7 @@ function MyWarnings({ deskId }) {
 
 export default function Workstation({ me, refresh, stale }) {
   const [editing, setEditing] = useState(false);
-  const reading = useSavedResource(me.desk_id ? '/api/desks/' + encodeURIComponent(me.desk_id) : null, 0, 3000);
+  const reading = useSavedResource(me.desk_id ? '/api/desks/' + encodeURIComponent(me.desk_id) : null, 0, 1000);
   const action = useAction();
   const desk = reading.data;
   const blocked = stale || !desk || Boolean(reading.error) || desk.online === false || hasError(desk);

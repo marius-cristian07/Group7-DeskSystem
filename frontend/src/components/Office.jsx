@@ -4,6 +4,7 @@ import { useAction } from '../hooks/useAction';
 import { useSavedResource } from '../hooks/useSavedResource';
 import { getDeskState } from '../utils/deskStatus';
 import { Feedback } from './SessionControls';
+import DeskDetails from './DeskDetails';
 
 function duration(seconds) {
   const minutes = Math.floor((seconds || 0) / 60);
@@ -35,9 +36,10 @@ function DeskPlacement({ rows, selected, select, onSaved }) {
     </div><button className="primary" disabled={action.busy}>Save position</button><Feedback action={action}/></form>;
 }
 
-export default function Office({ page, desks, stale }) {
+export default function Office({ page, desks, stale, reserved = new Set() }) {
   const [revision, setRevision] = useState(0);
   const [selected, select] = useState('');
+  const [detailId, setDetailId] = useState(null);
   const office = useSavedResource('/api/office', revision, 10000);
   const rows = office.data || [];
   const placed = rows.filter(d => d.x != null && d.y != null);
@@ -58,10 +60,12 @@ export default function Office({ page, desks, stale }) {
           const reading = live.get(d.desk_id);
           const state = !reading || stale || reading.online === false ? 'offline' : getDeskState(reading);
           const label = state === 'idle' ? (reading.posture || d.posture || 'Idle') : state;
-          return <button key={d.desk_id} className={'floor-desk floor-' + state} aria-pressed={selected === d.desk_id}
-            onClick={() => select(d.desk_id)} style={{gridColumn:d.x + 1,gridRow:d.y + 1}}>
-            <strong>{d.name || d.desk_id}</strong><span>{label}{reading?.position_mm != null && state !== 'offline' ? ' · ' + reading.position_mm + ' mm' : ''}</span></button>;
+          return <button key={d.desk_id} className={'floor-desk floor-' + state} aria-haspopup="dialog"
+            onClick={() => setDetailId(d.desk_id)} style={{gridColumn:d.x + 1,gridRow:d.y + 1}}>
+            <strong>{d.name || d.desk_id}</strong><span>{label}{reading?.position_mm != null ? ' · ' + reading.position_mm + ' mm' + (state === 'offline' ? ' last known' : '') : ''}</span></button>;
         })}</div></div>{!placed.length && <p>Choose coordinates to place your first desk.</p>}
         <DeskPlacement rows={rows} selected={selected} select={select} onSaved={() => setRevision(x => x + 1)}/></>)}
+    {detailId && <DeskDetails deskId={detailId} desk={stale ? undefined : live.get(detailId)}
+      movementBlocked={reserved.has(detailId)} onClose={() => setDetailId(null)} />}
   </section>;
 }

@@ -3,7 +3,7 @@
 import { getDeskState, getMovement } from '../utils/deskStatus';
 import StateBadge from './StateBadge';
 
-export default function DeskCard({ desk, onSelect, selected, onToggle, locked, unavailable, detailsDisabled }) {
+export default function DeskCard({ desk, onSelect, selected, onToggle, locked, unavailable }) {
   const state = getDeskState(desk);
   const movement = getMovement(desk);
 
@@ -13,7 +13,6 @@ export default function DeskCard({ desk, onSelect, selected, onToggle, locked, u
         type="button"
         className={`desk-card desk-card--${state}`}
         aria-haspopup="dialog"
-        disabled={detailsDisabled}
         onClick={() => onSelect(desk.desk_id)}
       >
         <span className="desk-card__head">
@@ -22,8 +21,9 @@ export default function DeskCard({ desk, onSelect, selected, onToggle, locked, u
         </span>
         <span className="desk-card__id">{desk.desk_id}</span>
         <span className="desk-card__height">
-          <span className="desk-card__value">{desk.online === false ? '—' : desk.position_mm ?? '—'}</span> mm
+          <span className="desk-card__value">{desk.position_mm ?? '—'}</span> mm
         </span>
+        {desk.online === false && desk.position_mm != null && <span className="desk-card__line">Last known height</span>}
         {desk.posture && <span className="desk-card__line">Posture: {desk.posture}</span>}
         <span className="desk-card__line">Status: <strong>{desk.status}</strong></span>
         {desk.is_anti_collision && <span className="desk-card__line">Anti-collision active</span>}

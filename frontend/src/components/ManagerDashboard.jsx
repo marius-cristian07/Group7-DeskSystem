@@ -16,7 +16,7 @@ function Schedules({ desks, unavailable }) {
 export default function ManagerDashboard() {
   const [page, setPage] = useState('Desks');
   const [revision, setRevision] = useState(0);
-  const fleet = useSavedResource('/api/desks', revision, 3000);
+  const fleet = useSavedResource('/api/desks', revision, 1000);
   const desks = fleet.data || [];
   const catalogue = useSavedResource(['Desks','Faults'].includes(page) ? '/api/stored-desks' : null);
   const operationFeed = useSavedResource('/api/group-operations', 0, 1000);
@@ -35,7 +35,8 @@ export default function ManagerDashboard() {
       <DeskDashboard desks={desks} catalogue={catalogue} lastUpdated={fleet.updated} liveError={fleet.error} feed={operations}/></>}
     {page === 'Schedules' && <Schedules desks={desks.filter(d => d.online !== false)} unavailable={unavailable} />}
     {page === 'Faults' && <RecoveryPanel catalogue={catalogue.data?.desks} desks={desks} lastUpdated={fleet.updated} liveError={fleet.error} />}
-    {['Floor plan','Usage'].includes(page) && <Office page={page} desks={desks} stale={unavailable}/>}
+    {['Floor plan','Usage'].includes(page) && <Office page={page} desks={desks} stale={unavailable}
+      reserved={new Set(operations.operations.filter(op => ['pending_warning','countdown','dispatching','monitoring'].includes(op.state)).flatMap(op => op.desk_ids))}/>}
     {page === 'Accounts' && <section className="panel"><h2>Create account</h2><AccountForm /></section>}
   </>;
 }

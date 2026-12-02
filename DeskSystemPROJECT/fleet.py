@@ -173,4 +173,4 @@ class Fleet:
                 self.refresh(history_interval)
             except Exception:
                 log.exception("Office readings unavailable")
-            stop.wait(3)
+            stop.wait(1)

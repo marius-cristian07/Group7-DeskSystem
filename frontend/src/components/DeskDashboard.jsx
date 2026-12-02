@@ -12,7 +12,6 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
   const [groupIds, setGroupIds] = useState([]);
   const [locked, setLocked] = useState(false);
   const [names, setNames] = useState({});
-  const selectedWarned = feed.operations.some(op => isWarning(op) && op.desk_ids.includes(selectedId));
   const reserved = new Set(feed.operations.filter(op => isWarning(op) || isMovingGroup(op)).flatMap(op => op.desk_ids));
   const ready = Boolean(lastUpdated && !liveError && feed.updated && !feed.error);
   const available = desks.filter(desk => !hasError(desk) && !reserved.has(desk.desk_id)).map(desk => desk.desk_id);
@@ -23,9 +22,6 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
       ...previous, ...Object.fromEntries(desks.map(desk => [desk.desk_id, desk.name])),
     }));
   }, [desks]);
-  useEffect(() => {
-    if (selectedWarned) setSelectedId(null);
-  }, [selectedWarned]);
 
   function toggle(id) {
     setGroupIds(ids => ids.includes(id) ? ids.filter(other => other !== id) : [...ids, id]);
@@ -47,7 +43,7 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
       <ul className="desk-grid" aria-label="Desks">
         {/* The ID lets React match cards across refreshes. */}
         {desks.map((desk) => (
-          <DeskCard key={desk.desk_id} desk={desk} onSelect={setSelectedId} detailsDisabled={reserved.has(desk.desk_id)}
+          <DeskCard key={desk.desk_id} desk={desk} onSelect={setSelectedId}
             selected={groupIds.includes(desk.desk_id)} onToggle={() => toggle(desk.desk_id)}
             locked={locked} unavailable={availabilityLabel(desk, ready, reserved)} />
         ))}
@@ -56,11 +52,12 @@ export default function DeskDashboard({ catalogue, desks, lastUpdated, liveError
       <StoredDesks catalogue={catalogue} desks={desks} lastUpdated={lastUpdated} liveError={liveError} onSelect={setSelectedId} disabled={false} />
       <OperationProgress operations={feed.operations} names={names} />
 
-      {selectedId !== null && !selectedWarned && (
+      {selectedId !== null && (
         <DeskDetails
           deskId={selectedId}
-          desk={liveError ? undefined : desks.find((desk) => desk.desk_id === selectedId && desk.online !== false)}
+          desk={liveError ? undefined : desks.find((desk) => desk.desk_id === selectedId)}
           lastUpdated={lastUpdated}
+          movementBlocked={reserved.has(selectedId)}
           onClose={() => setSelectedId(null)}
         />
       )}
