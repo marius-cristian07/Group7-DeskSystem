@@ -2,6 +2,8 @@
 
 A local React dashboard, Python service and PostgreSQL database coordinate simulated LINAK desks. A USB-connected Raspberry Pi Pico W warns the room before automatic movements and reminds the person at a claimed desk to stand.
 
+Joining the project with a coding agent? Start with the [team handoff and starter prompt](docs/agent-handoff.md).
+
 ## Start the application
 
 Complete [first-time setup](SETUP.md) to install dependencies, configure the database and create the first Admin. From the repository root, in a terminal with `DATABASE_URL` set, start the launcher.
