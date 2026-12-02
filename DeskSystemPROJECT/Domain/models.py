@@ -166,3 +166,110 @@ class DeskView:
     last_seen_at: datetime | None
     claim: ClaimView
     active_batch_id: int | None = None
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A desk claim, with the claimant's current preferences joined in for posture and views."""
+
+    claim_id: int
+    user_id: int
+    desk_id: str
+    claimed_at: datetime
+    user_name: str
+    sit_height_mm: int
+    stand_height_mm: int
+    released_at: datetime | None = None
+    release_reason: str | None = None
+
+
+class BatchKind(StrEnum):
+    MANUAL = "manual"
+    GROUP = "group"
+    RECOVERY = "recovery"
+    CLEANING_RAISE = "cleaning_raise"
+    CLEANING_RETURN = "cleaning_return"
+    STANDUP_RAISE = "standup_raise"
+    STANDUP_RETURN = "standup_return"
+
+
+class BatchState(StrEnum):
+    QUEUED = "queued"
+    PENDING_DELIVERY = "pending_delivery"
+    COUNTDOWN = "countdown"
+    AWAITING_CLEAR = "awaiting_clear"
+    DISPATCHING = "dispatching"
+    EXECUTING = "executing"
+    COMPLETED = "completed"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    UNVERIFIED = "unverified"
+    CANCELLED = "cancelled"
+    BLOCKED = "blocked"
+
+
+PRE_DISPATCH_STATES = frozenset(
+    {BatchState.QUEUED, BatchState.PENDING_DELIVERY, BatchState.COUNTDOWN, BatchState.AWAITING_CLEAR}
+)
+ACTIVE_BATCH_STATES = PRE_DISPATCH_STATES | {BatchState.DISPATCHING, BatchState.EXECUTING}
+
+
+class CommandState(StrEnum):
+    PENDING = "pending"
+    EXECUTING = "executing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    UNVERIFIED = "unverified"
+    CANCELLED = "cancelled"
+    BLOCKED = "blocked"
+
+
+ACTIVE_COMMAND_STATES = frozenset({CommandState.PENDING, CommandState.EXECUTING})
+
+
+@dataclass(frozen=True)
+class DeskCommand:
+    command_id: int
+    batch_id: int
+    desk_id: str
+    target_height_mm: int
+    state: CommandState
+    state_reason: str | None = None
+    accepted_height_mm: int | None = None
+    sent_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class MovementBatch:
+    batch_id: int
+    kind: BatchKind
+    zone: str
+    requested_by: int | None
+    requires_warning: bool
+    state: BatchState
+    created_at: datetime
+    commands: tuple[DeskCommand, ...] = ()
+    state_reason: str | None = None
+    pico_id: str | None = None
+    delivery_deadline_at: datetime | None = None
+    delivered_at: datetime | None = None
+    countdown_ends_at: datetime | None = None
+    clear_deadline_at: datetime | None = None
+    dispatched_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class BatchView:
+    """A batch as one viewer sees it: the Batch object of the API contract."""
+
+    batch_id: int
+    kind: BatchKind
+    zone: str
+    state: BatchState
+    state_reason: str | None
+    requires_warning: bool
+    seconds_remaining: int | None
+    created_at: datetime
+    commands: tuple[DeskCommand, ...]

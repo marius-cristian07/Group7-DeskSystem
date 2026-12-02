@@ -5,6 +5,7 @@ from datetime import datetime
 from DeskSystemPROJECT.Domain import desk_rules
 from DeskSystemPROJECT.Domain.errors import DeskNotFound, GatewayUnavailable
 from DeskSystemPROJECT.Domain.models import (
+    Claim,
     Connectivity,
     Desk,
     DeskSnapshot,
@@ -58,11 +59,14 @@ class MonitoringService:
                 (error.desk_id, error.kind)
                 for error in uow.desks.list_errors(open_only=True, desk_ids=None)
             }
+            claims = {claim.desk_id: claim for claim in uow.claims.list_active()}
             for desk_id in sorted(known.keys() | reads.keys()):
                 previous = known.get(desk_id)
                 read_at, result = reads.get(desk_id, (now, Connectivity.OFFLINE))
                 if isinstance(result, DeskSnapshot):
-                    self._record_online(uow, previous, result, read_at, open_incidents)
+                    self._record_online(
+                        uow, previous, result, read_at, open_incidents, claims.get(desk_id)
+                    )
                 elif previous is not None:
                     # A desk never read successfully has no name yet, so it waits for a good read.
                     self._record_unreachable(uow, previous, result, now, open_incidents)
@@ -81,14 +85,15 @@ class MonitoringService:
         snapshot: DeskSnapshot,
         read_at: datetime,
         open_incidents: set[tuple[str, ErrorKind]],
+        claim: Claim | None,
     ) -> None:
         desk_id = snapshot.desk_id
         new_posture = desk_rules.posture(
             Connectivity.ONLINE,
             snapshot.height_mm,
             snapshot.speed_mms,
-            None,  # no claims before stage 05: the unclaimed midpoint applies
-            None,
+            claim.sit_height_mm if claim else None,
+            claim.stand_height_mm if claim else None,
             previous.posture if previous else None,
         )
         observed = dict(

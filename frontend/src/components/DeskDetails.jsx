@@ -11,6 +11,9 @@ export default function DeskDetails({ desk, children }) {
 
   const state = deskState(desk);
   const position = desk.pos_x === null ? "not placed" : `${desk.pos_x}, ${desk.pos_y}`;
+  let claimedBy = "Free";
+  if (desk.claim.is_me) claimedBy = "You";
+  else if (desk.claim.claimed) claimedBy = desk.claim.user_name ?? "Someone else";
 
   return (
     <section className="panel desk-details">
@@ -20,6 +23,8 @@ export default function DeskDetails({ desk, children }) {
         <dd>
           <span aria-hidden="true">{state.symbol}</span> {state.label}
         </dd>
+        <dt>Claimed by</dt>
+        <dd>{claimedBy}</dd>
         <dt>Desk id</dt>
         <dd>{desk.desk_id}</dd>
         <dt>Zone</dt>

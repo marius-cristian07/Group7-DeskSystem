@@ -6,11 +6,19 @@ from datetime import UTC, datetime, timedelta
 
 from DeskSystemPROJECT.Domain.errors import Conflict, DeskNotFound
 from DeskSystemPROJECT.Domain.models import (
+    ACTIVE_BATCH_STATES,
+    ACTIVE_COMMAND_STATES,
+    BatchKind,
+    BatchState,
+    Claim,
+    CommandState,
     Desk,
+    DeskCommand,
     DeskError,
     DeskSnapshot,
     ErrorEntry,
     ErrorKind,
+    MovementBatch,
     Reading,
     Role,
     SessionRecord,
@@ -60,6 +68,13 @@ class FakeGateway:
         self.list_error: Exception | None = None
         self.read_errors: dict[str, Exception] = {}
         self.set_target_calls: list[tuple[str, int]] = []
+        # desk_id -> what set_target answers: an accepted height, or an exception to raise.
+        self.set_target_answers: dict[str, int | Exception] = {}
+        # Called with (desk_id, height) at the moment of sending, to inspect stored state then.
+        self.on_set_target: Callable[[str, int], None] | None = None
+        self.stop_calls: list[str] = []
+        # desk_id -> exception stop_desk raises after the call has been counted.
+        self.stop_errors: dict[str, Exception] = {}
         self.transaction_open: Callable[[], bool] = lambda: False
         self.calls_in_transaction = 0
 
@@ -87,10 +102,20 @@ class FakeGateway:
     def set_target(self, desk_id: str, height_mm: int) -> int:
         self._call()
         self.set_target_calls.append((desk_id, height_mm))
-        return height_mm
+        if self.on_set_target is not None:
+            self.on_set_target(desk_id, height_mm)
+        answer = self.set_target_answers.get(desk_id, height_mm)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def stop_desk(self, desk_id: str) -> int:
-        return self.set_target(desk_id, self.get_desk(desk_id).height_mm)
+        # Counted apart from set_target, so tests can tell a stop from a resent command.
+        self._call()
+        self.stop_calls.append(desk_id)
+        if desk_id in self.stop_errors:
+            raise self.stop_errors[desk_id]
+        return self.desks[desk_id].height_mm if desk_id in self.desks else 0
 
 
 MANAGED_COLUMNS = ("zone", "pos_x", "pos_y", "min_height_mm", "max_height_mm")
@@ -234,16 +259,146 @@ class InMemoryUserRepository:
         self.sessions = {k: s for k, s in self.sessions.items() if s.expires_at > now}
 
 
+class InMemoryClaimRepository:
+    """Same uniqueness rules as the partial unique indexes on desk_claims."""
+
+    def __init__(self, users: InMemoryUserRepository) -> None:
+        self._users = users
+        # claim_id -> (user_id, desk_id, claimed_at, released_at, release_reason)
+        self.rows: dict[int, tuple[int, str, datetime, datetime | None, str | None]] = {}
+
+    def _claim(self, claim_id: int) -> Claim:
+        user_id, desk_id, claimed_at, released_at, reason = self.rows[claim_id]
+        user = self._users.users[user_id]
+        return Claim(
+            claim_id, user_id, desk_id, claimed_at, user.name, user.sit_height_mm,
+            user.stand_height_mm, released_at, reason,
+        )
+
+    def add(self, user_id: int, desk_id: str, at: datetime) -> Claim:
+        active = [row for row in self.rows.values() if row[3] is None]
+        if any(row[1] == desk_id for row in active):
+            raise Conflict("desk_already_claimed", "Someone else already has this desk.")
+        if any(row[0] == user_id for row in active):
+            raise Conflict("user_already_has_claim", "You already have a desk.")
+        claim_id = len(self.rows) + 1
+        self.rows[claim_id] = (user_id, desk_id, at, None, None)
+        return self._claim(claim_id)
+
+    def active_for_desk(self, desk_id: str) -> Claim | None:
+        return next((c for c in self.list_active() if c.desk_id == desk_id), None)
+
+    def active_for_user(self, user_id: int) -> Claim | None:
+        return next((c for c in self.list_active() if c.user_id == user_id), None)
+
+    def list_active(self) -> list[Claim]:
+        return [self._claim(k) for k in sorted(self.rows) if self.rows[k][3] is None]
+
+    def release(self, claim_id: int, at: datetime, reason: str) -> None:
+        user_id, desk_id, claimed_at, released_at, _ = self.rows[claim_id]
+        if released_at is None:
+            self.rows[claim_id] = (user_id, desk_id, claimed_at, at, reason)
+
+
+class InMemoryMovementRepository:
+    """Same rule as the partial unique index on desk_commands: one active command per desk."""
+
+    def __init__(self) -> None:
+        self.batches: dict[int, MovementBatch] = {}  # stored without commands
+        self.commands: dict[int, DeskCommand] = {}
+        self.locks: list[int] = []
+
+    def _check_unique(self, command: DeskCommand) -> None:
+        if command.state in ACTIVE_COMMAND_STATES and any(
+            other.desk_id == command.desk_id
+            and other.command_id != command.command_id
+            and other.state in ACTIVE_COMMAND_STATES
+            for other in self.commands.values()
+        ):
+            raise Conflict("desk_busy", "Desk is already moving.")
+
+    def _full(self, batch_id: int) -> MovementBatch:
+        commands = tuple(c for _, c in sorted(self.commands.items()) if c.batch_id == batch_id)
+        return replace(self.batches[batch_id], commands=commands)
+
+    def create_batch(
+        self,
+        kind: BatchKind,
+        zone: str,
+        requested_by: int | None,
+        requires_warning: bool,
+        state: BatchState,
+        created_at: datetime,
+        targets: Sequence[tuple[str, int]],
+    ) -> MovementBatch:
+        batch_id = len(self.batches) + 1
+        new_commands = []
+        for desk_id, target in targets:
+            command = DeskCommand(
+                len(self.commands) + len(new_commands) + 1, batch_id, desk_id, target, CommandState.PENDING
+            )
+            self._check_unique(command)
+            new_commands.append(command)
+        self.batches[batch_id] = MovementBatch(
+            batch_id, kind, zone, requested_by, requires_warning, state, created_at
+        )
+        for command in new_commands:
+            self.commands[command.command_id] = command
+        return self._full(batch_id)
+
+    def get_batch(self, batch_id: int) -> MovementBatch | None:
+        return self._full(batch_id) if batch_id in self.batches else None
+
+    def lock_batch(self, batch_id: int) -> MovementBatch | None:
+        self.locks.append(batch_id)
+        return self.get_batch(batch_id)
+
+    def save_batch(self, batch: MovementBatch) -> None:
+        self.batches[batch.batch_id] = replace(batch, commands=())
+
+    def save_command(self, command: DeskCommand) -> None:
+        self._check_unique(command)
+        self.commands[command.command_id] = command
+
+    def active_batches(self) -> list[MovementBatch]:
+        return [self._full(k) for k in sorted(self.batches) if self.batches[k].state in ACTIVE_BATCH_STATES]
+
+    def batches_for_viewer(
+        self, user_id: int | None, desk_id: str | None, active_only: bool, limit: int
+    ) -> list[MovementBatch]:
+        found = []
+        for batch_id in sorted(self.batches, reverse=True):
+            batch = self._full(batch_id)
+            if active_only and batch.state not in ACTIVE_BATCH_STATES:
+                continue
+            if user_id is not None and batch.requested_by != user_id and not any(
+                c.desk_id == desk_id for c in batch.commands
+            ):
+                continue
+            found.append(batch)
+        return found[:limit]
+
+    def active_command_for_desk(self, desk_id: str) -> DeskCommand | None:
+        return next(
+            (c for c in self.commands.values() if c.desk_id == desk_id and c.state in ACTIVE_COMMAND_STATES),
+            None,
+        )
+
+
 class FakeUnitOfWork:
     def __init__(self, factory: "FakeUowFactory") -> None:
         self._factory = factory
         self.desks = factory.repository
         self.users = factory.user_repository
+        self.claims = factory.claim_repository
+        self.movements = factory.movement_repository
 
     def __enter__(self) -> "FakeUnitOfWork":
         repo, users = self.desks, self.users
         self._saved = (dict(repo.desks), list(repo.readings), list(repo.errors))
         self._saved_users = (dict(users.users), dict(users.password_hashes), dict(users.sessions))
+        self._saved_claims = dict(self.claims.rows)
+        self._saved_movements = (dict(self.movements.batches), dict(self.movements.commands))
         self._factory.active = True
         return self
 
@@ -255,6 +410,8 @@ class FakeUnitOfWork:
             repo, users = self.desks, self.users
             repo.desks, repo.readings, repo.errors = self._saved
             users.users, users.password_hashes, users.sessions = self._saved_users
+            self.claims.rows = self._saved_claims
+            self.movements.batches, self.movements.commands = self._saved_movements
 
 
 class FakeUowFactory:
@@ -263,6 +420,8 @@ class FakeUowFactory:
     def __init__(self) -> None:
         self.repository = InMemoryDeskRepository()
         self.user_repository = InMemoryUserRepository()
+        self.claim_repository = InMemoryClaimRepository(self.user_repository)
+        self.movement_repository = InMemoryMovementRepository()
         self.active = False
         self.commits = 0
 

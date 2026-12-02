@@ -1,3 +1,5 @@
+from datetime import time
+
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
@@ -13,3 +15,6 @@ class Settings(BaseSettings):
     reading_heartbeat_seconds: float = 60
     office_timezone: str = "Europe/Copenhagen"
     session_hours: float = 12
+    claim_release_time: time = time(18, 0)
+    engine_tick_seconds: float = 0.5
+    command_timeout_seconds: float = 45
