@@ -69,7 +69,9 @@ DeskSystemPROJECT/Tests/test_desk_rules.py test_monitoring.py test_wifi2ble_clie
   types (`bool` is not an `int`). Map: connection error or timeout on GET ->
   `GatewayUnavailable`; 404 -> `DeskNotFound`; other 4xx/5xx or bad JSON ->
   `GatewayUnavailable`. For `set_target`: refuse non-integers; 4xx -> `GatewayRejected`;
-  timeout or connection lost after sending -> `GatewayOutcomeUnknown`; return the accepted
+  timeout or connection lost after sending -> `GatewayOutcomeUnknown`; 5xx or a 200 with a
+  malformed body -> `GatewayOutcomeUnknown`; connection error before sending ->
+  `GatewayUnavailable`; return the accepted
   value. `stop_desk` = `get_desk`, then `set_target(current height)`. No retries on PUT.
   Exceptions and logs never contain the URL or key; set the `httpx` and `httpcore` loggers to
   WARNING.

@@ -231,6 +231,8 @@ Backend start-up: pre-dispatch batches -> `cancelled` (`backend_restart`); comma
   `status_fault` when `status != "Normal"` and no flag is set.
 - Posture: `unknown` if not online; `moving` if `speed_mms != 0`; otherwise compare height
   with the midpoint of the claimant's sit and stand heights (1000 mm if unclaimed):
-  above is `standing`, below is `sitting`; within 10 mm keep the previous value.
+  above is `standing`, below is `sitting`; within 10 mm keep the previous value; if the
+  previous value is not `sitting` or `standing` (moving, unknown or first sight), compare
+  plainly: at or above the midpoint is `standing`, below is `sitting`.
 - Connectivity: absent from the list or 404 -> `offline`; simulator unreachable or invalid
   answer -> `unknown`; successful read -> `online`.
