@@ -156,5 +156,7 @@ def put_json(url, payload, timeout=5):
 
 def set_desk_height(base_url, api_key, desk_id, height_mm, timeout=5):
     """Request a target height; the simulator moves the desk gradually."""
+    if type(height_mm) is not int or height_mm <= 0:
+        raise DeskAPIError("Height must be a positive whole number")
     url = _desk_url(base_url, api_key, desk_id)
     return put_json(f"{url}/state", {"position_mm": height_mm}, timeout)

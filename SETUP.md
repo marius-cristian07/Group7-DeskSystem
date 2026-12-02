@@ -1,6 +1,6 @@
-# Run the project locally
+# Run the desk system locally
 
-Use PowerShell from the repository root. Install Python 3.11 or newer, Node.js 22.12 or newer, and Git first.
+Use PowerShell from the repository root. Install Git, Python 3.11 or newer, Node.js 22.12 or newer and PostgreSQL. On macOS or Linux the project interpreter is `.venv/bin/python`.
 
 ## First-time setup
 
@@ -8,111 +8,49 @@ Use PowerShell from the repository root. Install Python 3.11 or newer, Node.js 2
 git submodule update --init --recursive
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-npm --prefix frontend install
+npm --prefix frontend ci
 ```
 
-On macOS/Linux, the virtual environment interpreter is `.venv/bin/python` instead of `.venv\Scripts\python.exe`.
-
-PostgreSQL is optional for the live dashboard. Configure it using [database/SETUP.md](database/SETUP.md) to collect desk history automatically or use CLI commands that save data (`sync` and `move`).
-
-## Start and stop
+Create or select a PostgreSQL database owned by your local database role. Set its connection URL in the terminal that will start the app. Replace the placeholders with your own connection details. [Database and migration details](database/SETUP.md)
 
 ```powershell
-python run.py
-```
-
-Open **http://127.0.0.1:5173**. Keep this one terminal open. Press **Ctrl+C** once to stop all three services; allow a few seconds for the simulator to save its state.
-
-The launcher:
-
-- Starts the simulator on 8000, the Python backend on 8080, and React on 5173, waiting for each to be ready.
-- Uses `.venv` automatically when present, so you do not need to activate it.
-- Reads the first key from `wifi2ble-box-simulator/config/api_keys.json`, unless `DESK_API_KEY` is already set.
-- Gives the simulator key only to the backend and hides it in the combined terminal log.
-- Stops the other services if one exits unexpectedly.
-- Leaves PostgreSQL running as your existing local service.
-
-Stop any servers you previously started by hand before running the launcher. It reports an occupied port instead of starting on a different one.
-
-## Check it works
-
-1. Open the React page. It should show available desks and an update time.
-2. Wait a few seconds. The update time should advance as the page refreshes.
-3. Open `http://127.0.0.1:8080/api/health`; it should return `{"status":"ok"}`.
-4. Open `http://127.0.0.1:8080/api/desks`; it should return an array of desks.
-5. With `DATABASE_URL` set and the schema installed, the backend saves desk readings on startup and every 60 seconds.
-
-The number of available desks can change because the simulator temporarily powers desks off. A desk disappearing during the backend's list request can still produce a 502 response; the frontend retries automatically. That API behavior is unchanged by this refactor.
-
-## Configuration
-
-The launcher uses the three local ports above and supplies the matching addresses itself. The manual startup commands below still support environment overrides.
-
-- `DESK_API_BASE_URL`: simulator address used by Python; default `http://127.0.0.1:8000`.
-- `DESK_API_KEY`: simulator key used by Python. The launcher reads the local key automatically.
-- `DATABASE_URL`: PostgreSQL connection used by automatic history collection and CLI `sync` and `move`.
-- `DESK_HISTORY_INTERVAL_SECONDS`: seconds between saved snapshots; default `60`.
-- `VITE_API_BASE_URL`: backend address used by React when starting Vite manually; default `http://127.0.0.1:8080`.
-
-Python does not automatically load the root `.env` file. The root `.env.example` documents server-side values. Vite loads `frontend/.env.local` when used manually; copy `frontend/.env.example` if you need a different backend address. Every `VITE_` value can appear in browser code, so it must never contain the simulator key or a database password.
-
-Use `127.0.0.1` for local requests. On the development Windows machine, `localhost` added roughly two seconds per Python simulator request.
-
-## Existing CLI commands
-
-The commands are unchanged:
-
-```powershell
-$env:DESK_API_KEY = (Get-Content wifi2ble-box-simulator/config/api_keys.json -Raw | ConvertFrom-Json)[0]
-.\.venv\Scripts\python.exe DeskSystemPROJECT/DeskSystemPROJECT.py show
-
-# Set your own credentials before running commands that save data.
 $env:DATABASE_URL = 'postgresql://USERNAME:PASSWORD@127.0.0.1:5432/group7_desksystem'
-.\.venv\Scripts\python.exe DeskSystemPROJECT/DeskSystemPROJECT.py sync
-.\.venv\Scripts\python.exe DeskSystemPROJECT/DeskSystemPROJECT.py move DESK_ID 1000
+python run.py --create-admin USERNAME
 ```
 
-Run these optional commands from another terminal while the app is running. The app itself needs only the launcher terminal. See [the workflow guide](docs/sprint2-workflow.md) for results and exit codes.
+Replace the final `USERNAME` with the first application's Admin username. Enter and confirm a password of 8–128 characters at the private prompts. Bootstrap applies pending schema migrations. Once signed in, create further accounts under **Accounts**.
 
-## Manual startup for debugging
+## Start and verify
 
-If you need to stop and restart one service independently, run these in separate terminals instead of using the launcher.
+1. Flash the project firmware onto the Pico W and connect its USB data cable. The backend automatically detects a single supported Pico and retries after a disconnect. If detection is ambiguous, set `$env:DESK_PICO_PORT = 'COM6'` to the actual port. [Wiring, firmware and physical checks](pico-firmware/README.md)
+2. Run `python run.py` in the same terminal. The launcher starts the simulator on 8000, backend on 8080 and dashboard on 5173. If 8080 is reserved on a laptop, set e.g. `$env:DESK_BACKEND_PORT = '8085'` before launch. The frontend proxy follows that port.
+3. Open [the dashboard](http://127.0.0.1:5173). Sign in as Admin, check the Pico connection and live desk heights, then create a User. Sign out and sign in as the User to claim a desk and save heights. The same board serves the active user's reminders and the room's movement warnings.
+4. For a cleaning trial, create a daily cleaning schedule with a future start and return time, choose the desks and set the cleaning height above the return height. Keep the backend, simulator and connected Pico running across both times. Each leg starts its own red warning and allows cancellation. The dashboard can be closed while the scheduler runs. Check **Schedules → Recent scheduled runs** and **Faults** for blocked or incomplete runs.
+5. Press Ctrl+C in the launcher terminal to stop all three services. PostgreSQL runs separately. Scheduling operates only while the launcher is running.
 
-Simulator, from its own directory:
+The workstation reminder defaults to 45 minutes of continuous sitting. Daytime sessions end at 18:00 in Europe/Copenhagen. A session started after 18:00 ends at midnight. Fresh logins restore saved preferences and offer the last desk for confirmation.
+
+## Simulator and configuration
+
+- Normal startup preserves desk state across clean restarts. Desks remain still until commanded. Each new nonzero trip has a 0.5% simulated collision probability and 0.1% simulated power-loss probability.
+- `python run.py --stable-simulator` starts two fresh desks with random faults disabled. Add `--stable-desks N` to choose 2–50 desks. This still uses the configured office database.
+- The backend checks the fleet roughly every three seconds. `DESK_HISTORY_INTERVAL_SECONDS` controls periodic database snapshots (default 60 seconds). Fault and activation changes also trigger snapshots. `CLEANING_SCHEDULER_ENABLED=0` pauses scheduled starts.
+- The launcher reads the simulator key from the submodule. Keep database and simulator credentials in the backend environment. Set `DATABASE_URL` again in a new terminal. [Database setup](database/SETUP.md)
+- If startup reports an occupied port, stop the other instance or select an available backend port. The startup readiness line distinguishes database, scheduler and Pico status. Missing Pico clearance blocks automatic movement.
+
+## Tests
 
 ```powershell
-cd wifi2ble-box-simulator
-python simulator/main.py --port 8000
+.\.venv\Scripts\python.exe -m pytest -q
+npm --prefix frontend test
+npm --prefix frontend run build
 ```
 
-Backend, from the repository root:
+The optional launcher smoke test starts real local services, logs in, moves a simulated desk, verifies the reported height and checks shutdown. Use a disposable PostgreSQL database with a name ending in `_test`. Stop your application first so the three local ports are available.
 
 ```powershell
-$env:DESK_API_KEY = (Get-Content wifi2ble-box-simulator/config/api_keys.json -Raw | ConvertFrom-Json)[0]
-$env:DATABASE_URL = 'postgresql://USERNAME:PASSWORD@127.0.0.1:5432/group7_desksystem'
-.\.venv\Scripts\python.exe -m uvicorn DeskSystemPROJECT.server:app --host 127.0.0.1 --port 8080
+$env:TEST_DATABASE_URL = 'postgresql://USERNAME:PASSWORD@127.0.0.1:5432/group7_office_test'
+$env:DESK_RUN_LIVE_TESTS = '1'
+.\.venv\Scripts\python.exe -m pytest -q DeskSystemPROJECT/Tests/test_live_integration.py
+Remove-Item Env:DESK_RUN_LIVE_TESTS
 ```
-
-React, from the repository root:
-
-```powershell
-npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
-```
-
-This mode also lets you check frontend recovery: stop only the backend, wait for the connection error, then restart it. The frontend should recover without a page reload.
-
-For simulator HTTPS or other simulator options, see [its README](wifi2ble-box-simulator/README.md). For example, from its directory:
-
-```powershell
-python simulator/main.py --port 8443 --https --certfile config/cert.pem --keyfile config/key.pem
-```
-
-## Troubleshooting
-
-- **Missing packages:** repeat the first-time install commands. Dependencies are installed once, not on every launch.
-- **Port busy:** stop the corresponding old server with Ctrl+C and retry. The launcher does not stop servers it did not start.
-- **Missing key:** check that the simulator submodule and its `config/api_keys.json` exist. An explicitly set `DESK_API_KEY` must be valid for that simulator.
-- **502 from the backend:** check the simulator log; it may be unavailable or a desk may have powered off during the request.
-- **503 from a manually started backend:** set `DESK_API_KEY` in that terminal and restart the backend.
-- **Simulator flags seem ignored:** saved values in `wifi2ble-box-simulator/data/desks_state.json` override some simulator startup options, including power-off chance.
-

@@ -5,6 +5,7 @@
 import { DESK_STATE } from '../utils/deskStatus';
 
 const LABELS = {
+  [DESK_STATE.OFFLINE]: 'Unavailable',
   [DESK_STATE.ERROR]: 'Error',
   [DESK_STATE.MOVING]: 'Moving',
   [DESK_STATE.IDLE]: 'Idle',

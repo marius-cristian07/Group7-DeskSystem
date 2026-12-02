@@ -1,35 +1,12 @@
-"""
-Edited by : Edris Fiazi
-Edited on : 19.11.2026
-Purpose   : KAN-30 Wait for the Pico's final button check before releasing a group movement.
-"""
-
-# Group movements (S5-1): one shared process that warns, can be cancelled, then dispatches.
-# A group operation is a list of desks and one target height. It moves through these states:
-#
-#   pending_warning -> countdown -> dispatching -> monitoring -> completed
-#                                                              -> partial_failure / failed
-#   pending_warning or countdown -> cancelled        (before anything was sent)
-#   pending_warning or countdown -> blocked          (warning not confirmed, or stale)
-#
-# Nothing moves until every required warning channel (the Pico, the dashboard) has
-# acknowledged that its warning has started and the countdown has run out. Each desk is
-# then sent at most one command, through the same DeskWorkflow.request_height that the CLI
-# and the single-desk endpoint use, so there is no second copy of the movement rules.
-#
-# Everything that changes an operation's state happens under one lock, so cancel and
-# dispatch can never both succeed. Operations are kept in memory (their commands are
-# recorded in desk_commands as usual), so this relies on the backend running as one process.
+"""Publish group warnings, await the physical Pico clearance and monitor desk movement."""
 
 import logging
 import math
 import os
-import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
@@ -73,10 +50,6 @@ R_UNKNOWN = "unknown"          # outcome uncertain; the desk may have moved; nev
 R_NOT_SENT = "not_sent"        # nothing was sent to this desk
 R_CANCELLED = "cancelled"      # the operation was cancelled before dispatch
 
-# Channels are the places a warning is shown, for example the Pico and the dashboard.
-_CHANNEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
-
-
 class GroupOperationError(Exception):
     """A request could not be accepted. `reason` says which HTTP status fits (see the API)."""
 
@@ -118,8 +91,6 @@ class GroupOperationSettings:
     ack_timeout_s: float = 15.0
     # A channel must have confirmed its warning this recently when the countdown ends.
     stale_s: float = 15.0
-    # Channels that must acknowledge before the countdown starts.
-    required_channels: Tuple[str, ...] = ("pico", "dashboard")
     # How long to wait for fresh readings to show the target after the commands were sent.
     monitor_timeout_s: float = 60.0
     monitor_poll_s: float = 1.0
@@ -133,20 +104,10 @@ class GroupOperationSettings:
     def from_env(cls, env=None):
         env = os.environ if env is None else env
         defaults = cls()
-        channels = defaults.required_channels
-        raw = env.get("GROUP_WARNING_REQUIRED_CHANNELS")
-        if raw is not None and raw.strip():
-            channels = tuple(part.strip() for part in raw.split(","))
-            if any(not _CHANNEL.fullmatch(name) for name in channels) or len(set(channels)) != len(channels):
-                raise ValueError(
-                    "GROUP_WARNING_REQUIRED_CHANNELS must be a comma-separated list of "
-                    "different channel names, for example pico,dashboard"
-                )
         return cls(
             countdown_s=_positive_number(env, "GROUP_WARNING_COUNTDOWN_SECONDS", defaults.countdown_s),
             ack_timeout_s=_positive_number(env, "GROUP_WARNING_ACK_TIMEOUT_SECONDS", defaults.ack_timeout_s),
             stale_s=_positive_number(env, "GROUP_WARNING_STALE_SECONDS", defaults.stale_s),
-            required_channels=channels,
             monitor_timeout_s=_positive_number(env, "GROUP_MONITOR_TIMEOUT_SECONDS", defaults.monitor_timeout_s),
             monitor_poll_s=_positive_number(env, "GROUP_MONITOR_POLL_SECONDS", defaults.monitor_poll_s),
         )
@@ -227,6 +188,7 @@ class _Operation:
     created: float                      # monotonic seconds; every deadline uses this clock
     wall_origin: float                  # wall-clock time at `created`, only for display
     ack_deadline: float
+    dispatch_before: Optional[float] = None
     state: str = PENDING_WARNING
     warning_deadline: Optional[float] = None
     dispatched: Optional[float] = None
@@ -257,7 +219,7 @@ class GroupOperationService:
         store=None,
     ):
         # workflow_factory returns a DeskWorkflow. Everything that talks to desks goes
-        # through it, so the simulator client and the command history are shared.
+        # through it, so preflight and movement verification use the same rules.
         self._workflow_factory = workflow_factory
         self._store = store
         self._storage_ready = store is None
@@ -379,17 +341,50 @@ class GroupOperationService:
                 if held is not None and held.owner == owner:
                     del self._reserved[desk_id]
 
-    @contextmanager
-    def reserve_single(self, desk_id):
-        """Hold one desk while a single-desk request runs, so it cannot overlap a group movement."""
-        owner = f"single-{uuid.uuid4().hex[:8]}"
+    def move_one(self, desk_id, target_mm, workflow):
+        """Return promptly and keep the desk reserved while it is still moving."""
+        owner = uuid.uuid4().hex
         self._reserve((desk_id,), owner, False, "Nothing was sent.")
+        monitoring = False
         try:
-            yield
+            result = workflow.request_height(desk_id, target_mm)
+            if result.status == "unknown" or (result.status == "accepted"
+                    and result.outcome not in ("reached", "desk_error")):
+                self._spawn(self._wait_until_idle, desk_id, owner, workflow, result.accepted_mm)
+                monitoring = True
+            return result
+        finally:
+            if not monitoring:
+                self._release((desk_id,), owner)
+
+    def _wait_until_idle(self, desk_id, owner, workflow, target_mm):
+        # A first zero-speed sample can precede motor startup. Confirm the
+        # target, a fault, or several seconds of fresh, stationary readings.
+        stable_since = None
+        last_position = None
+        try:
+            while not self._stop.wait(self.settings.monitor_poll_s):
+                try:
+                    record = workflow.api.get_desk(workflow.base_url, workflow.api_key, desk_id)
+                except DeskAPIError:
+                    stable_since = None
+                    continue
+                state = record["state"]
+                position = state["position_mm"]
+                if classify_faults(state).classification == "faulty":
+                    workflow.readings.save_desk(record)
+                    return
+                if state["speed_mms"] or classify_faults(state).blocks_movement:
+                    stable_since = None
+                elif target_mm is not None and abs(position - target_mm) <= self.settings.tolerance_mm:
+                    return
+                elif stable_since is None or position != last_position:
+                    stable_since = self._clock()
+                elif self._clock() - stable_since >= 3:
+                    return
+                last_position = position
         finally:
             self._release((desk_id,), owner)
-
-    # ---------- creating an operation ----------
 
     def _validate(self, desk_ids, target_mm):
         if not isinstance(desk_ids, (list, tuple)):
@@ -424,6 +419,8 @@ class GroupOperationService:
                 return "missing", "the desk is not available"
             return "unreachable", "the desk could not be checked with the simulator"
         health = classify_faults(record["state"])
+        if record["state"]["speed_mms"] and not health.blocks_movement:
+            return "busy", "the desk is already moving"
         if health.blocks_movement:
             try:
                 workflow.readings.save_desk(record)
@@ -438,7 +435,7 @@ class GroupOperationService:
         target_mm,
         *,
         reason="Manager requested a group height change",
-        automatic=False,
+        dispatch_before=None,
     ):
         """Create a group operation and publish its warning."""
 
@@ -478,8 +475,7 @@ class GroupOperationService:
                 workflow.connect().close()
             except DatabaseError:
                 raise GroupOperationError(
-                    "The database is unavailable, so movements could not "
-                    "be recorded. Nothing was created.",
+                    "The database is unavailable. Nothing was created.",
                     "unavailable",
                 ) from None
 
@@ -498,20 +494,16 @@ class GroupOperationService:
                 )
 
             now = self._clock()
-            channels = self.settings.required_channels
-
-            if automatic and "pico" not in channels:
-                channels = (*channels, "pico")
-
             operation = _Operation(
                 operation_id=operation_id,
                 reason=reason,
                 desk_ids=desk_ids,
                 target_mm=target_mm,
-                required_channels=channels,
+                required_channels=("pico",),
                 created=now,
                 wall_origin=self._wall_clock(),
                 ack_deadline=now + self.settings.ack_timeout_s,
+                dispatch_before=dispatch_before.timestamp() if dispatch_before else None,
                 desks={
                     desk_id: _Desk(desk_id)
                     for desk_id in desk_ids
@@ -681,11 +673,8 @@ class GroupOperationService:
 
         The first acknowledgement from every required channel starts the countdown. Repeating
         it keeps the warning from going stale during a long countdown."""
-        if not isinstance(channel, str) or not _CHANNEL.fullmatch(channel):
-            raise GroupOperationError(
-                "channel must be 1-32 lowercase letters, digits, hyphens or underscores, starting with a letter",
-                "invalid_input",
-            )
+        if channel != "pico":
+            raise GroupOperationError("Only the physical Pico can acknowledge a warning.", "invalid_input")
         with self._lock:
             operation = self._find_locked(operation_id)
             now = self._clock()
@@ -743,13 +732,16 @@ class GroupOperationService:
         with self._lock:
             operation = self._find_locked(operation_id)
             now = self._clock()
-            if (operation.state != COUNTDOWN or "pico" not in operation.required_channels
-                    or now < operation.warning_deadline):
+            if operation.state != COUNTDOWN or now < operation.warning_deadline:
                 raise GroupOperationError("The Pico cannot release this movement now.", "not_active")
             self._advance_locked(operation, now, pico_clear=True)
 
     def _advance_locked(self, operation, now, *, pico_clear=False):
         """Apply deadlines. Every transition happens here or in cancel/acknowledge, under the lock."""
+        if (operation.state in WARNING_STATES and operation.dispatch_before is not None
+                and self._wall_clock() >= operation.dispatch_before):
+            self._block_locked(operation, "window_ended", "The scheduled movement window has ended.")
+            return
         if operation.state == PENDING_WARNING and now >= operation.ack_deadline:
             missing = [c for c in operation.required_channels if c not in operation.acks]
             self._block_locked(
@@ -763,10 +755,9 @@ class GroupOperationService:
                     operation, "warning_stale",
                     f"The warning was not confirmed recently enough by: {', '.join(stale)}. No desk was moved.",
                 )
-            elif ("pico" in operation.required_channels
-                  and now >= operation.warning_deadline + self.settings.stale_s):
+            elif now >= operation.warning_deadline + self.settings.stale_s:
                 self._block_locked(operation, "pico_release_timeout", "No final button check from the Pico.")
-            elif "pico" not in operation.required_channels or pico_clear:
+            elif pico_clear:
                 # The commitment point. From here, cancel() is refused.
                 operation.state = DISPATCHING
                 operation.dispatched = now
@@ -863,7 +854,6 @@ class GroupOperationService:
             "desk_id": desk.desk_id,
             "result": desk.result,
             "detail": desk.detail,
-            "command_id": move.command_id if move else None,
             "command_status": move.status if move else None,
             "accepted_position_mm": move.accepted_mm if move else None,
             "last_position_mm": desk.last_position_mm,
@@ -982,6 +972,8 @@ class GroupOperationService:
     def _send_one(self, operation, workflow, desk_id):
         """Save dispatch intent and send one command without retries."""
 
+        if operation.dispatch_before is not None and self._wall_clock() >= operation.dispatch_before:
+            return None, "window_ended"
         if self._store is not None:
             with self._lock:
                 if not self._storage_ready:
@@ -1029,8 +1021,10 @@ class GroupOperationService:
                 "invalid_input": "the desk ID or height was rejected",
                 "desk_not_found": "the desk is not available",
                 "simulator_unavailable": "the desk could not be verified with the simulator",
+                "desk_busy": "the desk is already moving",
                 "desk_fault": "the desk reports a current fault",
                 "desk_uncertain": "the desk state is uncertain",
+                "window_ended": "the scheduled movement window ended",
                 "intent_not_saved": "the dispatch could not be recorded in the database first",
             }
             desk.result = R_NOT_SENT
@@ -1059,8 +1053,6 @@ class GroupOperationService:
             desk.result = R_UNKNOWN
             desk.detail = ("Acceptance could not be confirmed. The desk may have moved. "
                            "The command was not retried; check the desk before trying again.")
-        if move.record_error:
-            desk.detail += " The request could not be recorded in the command history."
         if move.reading_error:
             desk.detail += " The follow up reading could not be retrieved or saved."
 
@@ -1097,10 +1089,11 @@ class GroupOperationService:
         accepted = desk.move.accepted_mm if desk.move.accepted_mm is not None else operation.target_mm
         health = classify_faults(state)
         outcome = movement_outcome(state, accepted, self.settings.tolerance_mm)
-        # save every observation so a brief fault or a new history entry is kept
+        # Periodic collection covers normal motion. Save terminal and fault readings.
         recording_failed = False
         try:
-            workflow.readings.save_desk(record)
+            if outcome != R_MOVING:
+                workflow.readings.save_desk(record)
         except DatabaseError:
             recording_failed = True
             logger.warning("could not save the reading of desk %s", desk.desk_id)
@@ -1127,7 +1120,8 @@ class GroupOperationService:
             if recording_failed:
                 desk.detail += " This reading could not be saved to history."
 
-            self._persist_locked(operation, [desk])
+            if desk.result != R_MOVING:
+                self._persist_locked(operation, [desk])
 
     def _time_out_locked(self, operation):
         for desk in operation.desks.values():
@@ -1246,7 +1240,6 @@ class GroupOperationService:
                     row["target_position_mm"],
                     desk["command_status"],
                     accepted_mm=desk["accepted_position_mm"],
-                    command_id=desk["command_id"],
                 )
 
             desks.append(

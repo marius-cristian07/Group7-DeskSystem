@@ -1,16 +1,16 @@
 """HTTP API for S5-2 schedules and cancellation of individual cleaning runs."""
 
-import os
 from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
 
 from .Data import cleaning_schedule_repository as repository
 from .Data.cleaning_schedule_repository import ScheduleBusyError, ScheduleConflictError
 from .Data.database import DatabaseError
-from .Data.desk_command_repository import desk_exists
+from .Data.desk_identity import desk_exists
 from .Domain.group_operations import GroupOperationError
 from .Domain.cleaning_schedule_timing import next_occurrence
 from .group_operations_api import get_group_service, GroupOperationResponse
@@ -19,13 +19,14 @@ router = APIRouter(prefix="/api/cleaning-schedules", tags=["cleaning schedules"]
 
 
 class ScheduleCreate(BaseModel):
+    kind: Literal["cleaning", "standup"] = "cleaning"
     name: str = Field(min_length=1)
     cleaning_height_mm: int = Field(ge=680, le=1320)
-    return_height_mm: int = Field(ge=680, le=1320)
+    return_height_mm: int | None = Field(default=None, ge=680, le=1320)
     start_time: time
     end_time: time
     timezone: str = "Europe/Copenhagen"
-    desk_ids: list[str] = Field(min_length=1)
+    desk_ids: list[str] = Field(min_length=1, max_length=50)
     # keep the current setting when an older client leaves this out
     is_enabled: bool | None = None
 
@@ -33,9 +34,14 @@ class ScheduleCreate(BaseModel):
     def check_schedule(self):
         if not self.name.strip():
             raise ValueError("Schedule name cannot be empty")
+        if self.kind == "standup":
+            if self.return_height_mm is not None:
+                raise ValueError("Stand-up schedules have no return height")
+        elif self.return_height_mm is None or self.return_height_mm >= self.cleaning_height_mm:
+            raise ValueError("Cleaning requires an end time and a lower return height")
         if self.start_time == self.end_time:
             raise ValueError("Start and end times must be different")
-        if self.start_time.tzinfo is not None or self.end_time.tzinfo is not None:
+        if any(t.tzinfo is not None for t in (self.start_time, self.end_time)):
             raise ValueError("Times must not include UTC offsets")
         if any(t.second or t.microsecond for t in (self.start_time, self.end_time)):
             raise ValueError("Start and end must use whole minutes")
@@ -69,36 +75,40 @@ def get_all_schedules():
 
 
 @router.get("/settings")
-def get_cleaning_settings():
+def get_cleaning_settings(request: Request):
     return {
         "timezone": "Europe/Copenhagen",
         "height_limits_mm": {"min": 680, "max": 1320},
-        "scheduler_enabled": os.environ.get("CLEANING_SCHEDULER_ENABLED", "0") == "1",
+        "scheduler_enabled": getattr(request.app.state, "scheduler_ready", False),
     }
 
 
 @router.get("/runs")
-def get_cleaning_runs(group_service=Depends(get_group_service)):
+def get_cleaning_runs(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0)):
     try:
-        runs = repository.list_cleaning_runs()
+        return {"runs": repository.list_cleaning_runs(limit, offset)}
     except DatabaseError:
         raise HTTPException(503, "Database is unavailable") from None
-    for run in runs:
-        run["operations"] = []
-        # use the same operation results as the group movement screen
-        for phase, key in (("raise", "raise_operation_id"), ("return", "return_operation_id")):
-            operation_id = run.get(key)
-            if not operation_id:
-                continue
+
+
+@router.get("/runs/{run_id}")
+def get_run_details(run_id: int, group_service=Depends(get_group_service)):
+    try:
+        run = repository.get_cleaning_run(run_id)
+    except DatabaseError:
+        raise HTTPException(503, "Database is unavailable") from None
+    if run is None:
+        raise HTTPException(404, "Run not found")
+    run["operations"] = []
+    for phase in ("raise", "return"):
+        operation_id = run.get(f"{phase}_operation_id")
+        if operation_id:
             try:
-                operation = GroupOperationResponse.from_view(group_service.get(operation_id)).model_dump()
-                run["operations"].append({**operation, "phase": phase})
-            except GroupOperationError as error:
-                run["operations"].append({
-                    "operation_id": operation_id, "phase": phase, "state": "unavailable",
-                    "message": str(error), "desks": [],
-                })
-    return {"runs": runs}
+                view = GroupOperationResponse.from_view(group_service.get(operation_id))
+                run["operations"].append({**view.model_dump(), "phase": phase})
+            except GroupOperationError:
+                run["operations"].append({"operation_id": operation_id, "phase": phase, "state": "unavailable", "desks": []})
+    return run
 
 
 @router.get("/{schedule_id}")
@@ -118,6 +128,7 @@ def create_schedule(data: ScheduleCreate):
         _check_desks(data.desk_ids)
         schedule_id = repository.create_schedule(
             name=data.name,
+            kind=data.kind,
             cleaning_height_mm=data.cleaning_height_mm,
             return_height_mm=data.return_height_mm,
             start_time=data.start_time,
@@ -140,6 +151,7 @@ def update_schedule(schedule_id: int, data: ScheduleCreate):
         updated = repository.update_schedule(
             schedule_id=schedule_id,
             name=data.name,
+            kind=data.kind,
             cleaning_height_mm=data.cleaning_height_mm,
             return_height_mm=data.return_height_mm,
             start_time=data.start_time,
@@ -195,11 +207,12 @@ def cancel_cleaning_run(run_id: int, group_service=Depends(get_group_service)):
         elif status not in ("scheduled", "cleaning"):
             raise HTTPException(409, f"Cannot cancel a run in state {status}")
 
-        if not repository.set_run_status(run_id, status, "cancelled"):
+        final_status = "needs_review" if status in ("cleaning", "returning") else "cancelled"
+        if not repository.set_run_status(run_id, status, final_status):
             raise HTTPException(409, "Run changed concurrently; check its current state")
         return {
             "run_id": run_id,
-            "status": "cancelled",
+            "status": final_status,
             "message": "No automatic return will occur. Inspect desk positions if already raised.",
         }
     except DatabaseError:

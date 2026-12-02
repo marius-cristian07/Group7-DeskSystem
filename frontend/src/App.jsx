@@ -1,45 +1,34 @@
-// Keep group warnings mounted even while live desk readings are unavailable.
-
-import RecoveryPanel from './components/RecoveryPanel';
-import { useCleaningSchedules } from './hooks/useCleaningSchedules';
+import { useEffect, useState } from 'react';
 import { useSavedResource } from './hooks/useSavedResource';
-import DeskDashboard from './components/DeskDashboard';
-import CleaningSchedules from './components/CleaningSchedules';
-import { useDesks } from './hooks/useDesks';
+import { AccountForm, SessionHeader } from './components/SessionControls';
+import ManagerDashboard from './components/ManagerDashboard';
+import Workstation from './components/Workstation';
 import './dashboard.css';
 import './group-control.css';
+import './workspace.css';
 
 export default function App() {
-  // These values update together when a request starts, succeeds, or fails.
-  const { desks, loading, error, lastUpdated, refresh } = useDesks();
+  const [revision, setRevision] = useState(0);
+  const [sessionKey, setSessionKey] = useState(0);
+  const refresh = () => setRevision(x => x + 1);
+  function restartSession() { setSessionKey(x => x + 1); }
+  return <Session key={sessionKey} revision={revision} refresh={refresh} restart={restartSession} />;
+}
 
-  const catalogue = useSavedResource('/api/stored-desks');
-  const cleaning = useCleaningSchedules();
-  return (
-    <main className="app">
-      <header className="app__header">
-        <h1>Desk System</h1>
-        {/* Keep the update time visible while a background refresh is running.
-            lastUpdated distinguishes the first load from a background refresh. */}
-        <p className="app__updated">
-          {lastUpdated && !error && <>Updated at {lastUpdated.toLocaleTimeString()}</>}
-          {loading && lastUpdated && !error && <span role="status"> · Refreshing…</span>}
-        </p>
-      </header>
-      {error && (
-        <section className="notice notice--error" role="alert">
-          <p>{error}</p>
-          <button type="button" onClick={refresh}>Retry now</button>
-        </section>
-      )}
-      {!error && loading && !lastUpdated ? (
-        <p className="notice" role="status">Loading desks…</p>
-      ) : !error && desks.length === 0 ? (
-        <p className="notice" role="status">No desks are available.</p>
-      ) : null}
-      <DeskDashboard catalogue={catalogue} desks={desks} lastUpdated={lastUpdated} liveError={error} />
-      <RecoveryPanel catalogue={catalogue.data?.desks} liveError={error} lastUpdated={lastUpdated} desks={desks} runs={cleaning.data?.runs} />
-      <CleaningSchedules feed={cleaning} desks={desks} desksUnavailable={Boolean(error) || !lastUpdated} />
-    </main>
-  );
+function Session({ revision, refresh, restart }) {
+  const session = useSavedResource('/api/me', revision, 3000);
+  useEffect(() => {
+    window.addEventListener('session-expired', restart);
+    return () => window.removeEventListener('session-expired', restart);
+  }, [restart]);
+  const me = session.data;
+  if (session.status === 401) return <main className="signin"><section className="panel">
+    <p className="brand">Desk System</p><h1>Sign in</h1><AccountForm login onSuccess={restart} /></section></main>;
+  if (!me) return <main className="app"><p role={session.error ? 'alert' : 'status'}>
+    {session.error || 'Connecting to the desk system…'}</p>{session.error && <button onClick={refresh}>Try again</button>}</main>;
+  return <main className="app"><SessionHeader me={me} onExit={restart} />
+    {session.error && <p role="alert" className="notice notice--error">Session details are stale. {session.error}</p>}
+    {me.role === 'admin' ? <ManagerDashboard key={me.username} />
+      : <Workstation key={me.username} me={me} refresh={refresh} stale={Boolean(session.error)} />}
+  </main>;
 }

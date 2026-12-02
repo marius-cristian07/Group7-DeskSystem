@@ -1,52 +1,28 @@
-import { formatOccurrence, runLabel, runProblems } from '../utils/cleaningSchedule';
-import { isWarning } from './GroupOperations';
+import { useState } from 'react';
+import { useSavedResource } from '../hooks/useSavedResource';
+import { formatOccurrence, runLabel } from '../utils/cleaningSchedule';
 
-// use the existing warning panel for the countdown and cancellation
+function Run({ summary, timezone }) {
+  const [open, setOpen] = useState(false);
+  const detail = useSavedResource(open ? '/api/cleaning-schedules/runs/' + summary.run_id : null, 0, 5000);
+  const run = detail.data || summary;
+  return <details className="cleaning-panel" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>{summary.schedule_name} · {summary.occurrence_date} · {runLabel(run)}</summary>
+    {open && <><p>Run #{summary.run_id}</p>
+      {detail.error && <p role="alert">{detail.error}</p>}
+      {run.blocked_reason && <p>{run.blocked_reason}</p>}
+      {run.raise_requested_at && <p>Raise requested {formatOccurrence(run.raise_requested_at, timezone)}</p>}
+      {run.return_requested_at && <p>Return requested {formatOccurrence(run.return_requested_at, timezone)}</p>}
+      {(run.operations || []).map(op => <section key={op.operation_id}><h4>{op.phase === 'return' ? 'Return' : 'Raise'}</h4>
+        <p>{op.blocked_message || op.message || op.state}</p>
+        <ul>{(op.desks || []).map(d => <li key={d.desk_id}>{d.desk_id} · {d.result.replaceAll('_',' ')} {d.detail}</li>)}</ul></section>)}
+    </>}</details>;
+}
+
 export default function CleaningRunHistory({ runs, timezone, stale }) {
-  return (
-    <section aria-labelledby="cleaning-runs-title">
-      <h3 id="cleaning-runs-title">Run progress and history</h3>
-      {!runs.length && <p>No cleaning runs have been reported.</p>}
-      {runs.map((run) => {
-        const problems = runProblems(run);
-        const runTimezone = run.timezone || timezone;
-        const needsAttention = problems.length > 0 || ['blocked', 'cancelled', 'needs_review'].includes(run.status);
-        let badge = 'moving';
-        if (run.status === 'completed') badge = 'idle';
-        if (needsAttention) badge = 'error';
-        return (
-          <article key={run.run_id} className="cleaning-panel" aria-label={`Cleaning run ${run.run_id}`}>
-            <div className="cleaning-heading">
-              <h4>{run.schedule_name}</h4>
-              <span className={`badge badge--${badge}`}>
-                {runLabel(run)}
-              </span>
-            </div>
-            <p>Run {run.run_id} · Occurrence date: {run.occurrence_date}</p>
-            {run.raise_requested_at && <p>Raise requested: {formatOccurrence(run.raise_requested_at, runTimezone)}</p>}
-            {run.return_requested_at && <p>Return requested: {formatOccurrence(run.return_requested_at, runTimezone)}</p>}
-            {run.status === 'needs_review' && <p className="cleaning-error">This run needs review. Movement may be incomplete or uncertain. Inspect desk positions and the operation results; no automatic retry is planned.</p>}
-            {problems.length > 0 && <p className="cleaning-error"><strong>{problems.length} desk result{problems.length === 1 ? '' : 's'} did not confirm success.</strong> Review the results below.</p>}
-            {(run.operations || []).map((operation) => (
-              <details key={operation.operation_id} open={['partial_failure', 'failed', 'blocked', 'unavailable'].includes(operation.state)}>
-                <summary>{operation.phase === 'return' ? 'Return' : 'Raise'} group operation {operation.operation_id}: {operation.state.replaceAll('_', ' ')}</summary>
-                <p>{operation.blocked_message || operation.message}</p>
-                {isWarning(operation) && <p><a href="#movement-warnings">View the shared warning and cancel this movement</a>. Cancelling affects this occurrence; the future schedule stays enabled.</p>}
-                {operation.state === 'unavailable' && <p>Operation details are no longer available in server memory. The stored operation ID is retained for review.</p>}
-                <ul>{operation.desks.map(desk => (
-                  <li key={desk.desk_id}>
-                    {desk.desk_id}: {desk.result.replaceAll('_', ' ')}
-                    {desk.last_position_mm != null && <> ({desk.last_position_mm} mm)</>}
-                    <p>{desk.detail}</p>
-                  </li>
-                ))}</ul>
-              </details>
-            ))}
-            {!run.operations?.length && <p>No group operation has been reported yet.</p>}
-            {stale && <p>Monitoring is stale; refresh to confirm this run’s current state.</p>}
-          </article>
-        );
-      })}
-    </section>
-  );
+  return <section><h3>Recent scheduled runs</h3>
+    {stale && <p>Run status is stale.</p>}
+    {!runs.length && <p>No runs recorded.</p>}
+    {runs.map(run => <Run key={run.run_id} summary={run} timezone={run.timezone || timezone} />)}
+  </section>;
 }

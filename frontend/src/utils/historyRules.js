@@ -1,10 +1,3 @@
-// Rules for the desk-history view (S4-4). There is no React and no fetch in this
-// file, so the rules can be read and tested on their own (run `npm test` in frontend/).
-//
-// The backend returns saved readings and movement requests newest first, with a
-// maximum of 1000 rows per request. The functions here turn those rows into what the
-// chart and the table draw, and decide where the data has gaps or was cut short.
-
 /** The time ranges the person can choose. `ms` is how far back the range reaches. */
 export const HISTORY_RANGES = Object.freeze([
   Object.freeze({ id: '1h', label: 'Last hour', phrase: 'in the last hour', ms: 60 * 60 * 1000 }),
@@ -15,9 +8,6 @@ export const DEFAULT_RANGE_ID = '1h';
 
 /** 1000 is the most the backend allows in one request. */
 export const READINGS_LIMIT = 1000;
-/** A table of 100 requests is already long; the notice says when more exist. */
-export const COMMANDS_LIMIT = 100;
-
 /** Two readings closer than this are never treated as a gap. */
 export const MIN_GAP_MS = 2 * 60 * 1000;
 
@@ -125,67 +115,6 @@ export function findGaps({ points, domain, gapThresholdMs, truncated }) {
   const last = points[points.length - 1];
   if (domain.end - last.t > gapThresholdMs) gaps.push({ from: last.t, to: domain.end });
   return gaps;
-}
-
-/** Rows from the commands endpoint, newest first, with the same cut-off signal as readings. */
-export function prepareCommands(rawCommands, { limit = COMMANDS_LIMIT } = {}) {
-  const rows = [];
-  for (const command of rawCommands) {
-    const t = Date.parse(command?.requested_at);
-    if (!Number.isFinite(t) || typeof command.target_position_mm !== 'number') continue;
-    rows.push({
-      id: command.command_id,
-      t,
-      iso: command.requested_at,
-      target: command.target_position_mm,
-      status: String(command.status ?? ''),
-    });
-  }
-  rows.sort((a, b) => b.t - a.t || (b.id ?? 0) - (a.id ?? 0));
-  return {
-    rows,
-    skipped: rawCommands.length - rows.length,
-    truncated: rawCommands.length >= limit,
-    limit,
-  };
-}
-
-/**
- * What a recorded request status means, in words. "accepted" only says the simulator
- * took the request; it never says the desk finished moving, so the wording avoids that.
- * A status this code does not know is shown as recorded rather than hidden.
- */
-export function describeOutcome(status) {
-  switch (String(status).trim().toLowerCase()) {
-    case 'accepted':
-      return {
-        kind: 'accepted',
-        symbol: '✓',
-        label: 'Accepted',
-        detail: 'The simulator accepted the request. This does not confirm the desk reached the target.',
-      };
-    case 'failed':
-      return {
-        kind: 'failed',
-        symbol: '✕',
-        label: 'Failed',
-        detail: 'The request was rejected, so the desk was not asked to move.',
-      };
-    case 'unknown':
-      return {
-        kind: 'unknown',
-        symbol: '?',
-        label: 'Unknown',
-        detail: 'It could not be confirmed whether the request was accepted. The desk may have moved.',
-      };
-    default:
-      return {
-        kind: 'other',
-        symbol: '•',
-        label: String(status).trim() || 'No status',
-        detail: 'This status is shown exactly as it was recorded.',
-      };
-  }
 }
 
 /** Date and time for tables and notices, in the viewer's own time zone. */

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { acknowledgeWarning, cancelGroup } from '../api/groupOperations';
+import { useRef, useState } from 'react';
+import WarningClock from './WarningClock';
+import { cancelGroup } from '../api/groupOperations';
 
 export const isWarning = op => ['pending_warning', 'countdown'].includes(op.state);
 export const isMovingGroup = op => ['dispatching', 'monitoring'].includes(op.state);
@@ -15,50 +16,11 @@ function clockTime(value) {
   return new Date(value).toLocaleTimeString();
 }
 
-function Warning({ op, stale, names, updated }) {
-  const cancelButton = useRef(null);
+function Warning({ op, stale, names }) {
   const cancelling = useRef(false);
   const [pending, setPending] = useState(false);
   const [cancelMessage, setCancelMessage] = useState('');
-  const [ackFailed, setAckFailed] = useState(false);
   const id = op.operation_id;
-  const lastRead = useRef(updated);
-  useEffect(() => { lastRead.current = updated; }, [updated]);
-
-  // Confirm only a mounted warning whose cancel control is visible in a foreground tab.
-  // Heartbeats stop when it scrolls out of sight, becomes stale or leaves the warning phase.
-  useEffect(() => {
-    if (stale) return;
-    let visible = false;
-    let disposed = false;
-    let sending = false;
-    async function confirmVisible() {
-      if (!visible || document.visibilityState !== 'visible' || sending || disposed) return;
-      if (Date.now() - lastRead.current.getTime() > 5000) return;
-      sending = true;
-      try {
-        await acknowledgeWarning(id);
-        if (!disposed) setAckFailed(false);
-      } catch (error) {
-        if (!disposed) setAckFailed(error.status !== 409);
-      } finally {
-        sending = false;
-      }
-    }
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting && entry.intersectionRatio >= 0.5;
-      if (visible) confirmVisible();
-    }, { threshold: 0.5 });
-    observer.observe(cancelButton.current);
-    const timer = setInterval(confirmVisible, 2000);
-    document.addEventListener('visibilitychange', confirmVisible);
-    return () => {
-      disposed = true;
-      observer.disconnect();
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', confirmVisible);
-    };
-  }, [id, stale]);
 
   async function cancel() {
     if (cancelling.current) return;
@@ -82,15 +44,11 @@ function Warning({ op, stale, names, updated }) {
           <div className="group-kicker">Movement warning</div>
           <h2>{op.reason} · {op.target_position_mm} mm</h2>
         </div>
-        <button ref={cancelButton} className="cancel-movement" onClick={cancel}
+        <button className="cancel-movement" onClick={cancel}
           disabled={pending || !op.cancellable}>{pending ? 'Cancelling…' : 'Cancel movement'}</button>
       </div>
       <p>{op.desk_ids.map(id => names[id] ? `${names[id]} (${id})` : id).join(', ')}</p>
-      {stale ? <strong>Warning status is stale. Countdown unavailable.</strong> :
-        op.state === 'countdown'
-          ? <strong>{Math.ceil(op.seconds_remaining)} seconds remaining · Deadline {clockTime(op.warning_deadline)}</strong>
-          : <strong>{op.message} Acknowledge by {clockTime(op.acknowledgement_deadline)}.</strong>}
-      {ackFailed && <p role="alert">Dashboard acknowledgement failed. Reconnecting…</p>}
+      <WarningClock operation={op} stale={stale} />
       {cancelMessage && <p role="status">{cancelMessage}</p>}
     </article>
   );
@@ -105,7 +63,7 @@ export function WarningPanel({ feed, names }) {
           : 'Group status is unavailable.'} Reconnecting…
       </p>}
       {warnings.map(op => <Warning key={op.operation_id} op={op} stale={Boolean(feed.error)}
-        names={names} updated={feed.updated} />)}
+        names={names} />)}
     </section>
   );
 }

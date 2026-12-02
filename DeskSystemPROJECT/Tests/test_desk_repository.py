@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import psycopg2
 
-from DeskSystemPROJECT.Data import database, desk_repository, desk_command_repository
+from DeskSystemPROJECT.Data import database, desk_repository, desk_identity
 from DeskSystemPROJECT.Tests.fixtures import sample_desk
 
 
@@ -29,24 +29,13 @@ class RepositoryTests(unittest.TestCase):
             (record["desk_id"], "DESK 4486", "Desk-O-Matic Co."),
         )
 
-        self.assertEqual(
-            calls[1].args[1],
-            (
-                record["desk_id"], 1320, 0, "Normal",
-                67, 18, False, False, False, False,
-            ),
-        )
-
         errors = record["lastErrors"]
-
-        self.assertEqual(
-            [call.args[1] for call in calls[2:2 + len(errors)]],
-            [
-                (42, index, error["time_s"], error["errorCode"])
-                for index, error in enumerate(errors)
-            ],
-        )
-
+        seconds = [error["time_s"] for error in errors]
+        codes = [error["errorCode"] for error in errors]
+        self.assertEqual(calls[1].args[1], (record["desk_id"], seconds, codes))
+        self.assertIn("ON CONFLICT", calls[1].args[0])
+        self.assertEqual(calls[2].args[1], (record["desk_id"], 1320, 0, "Normal",
+                         67, 18, False, False, False, False, seconds, codes, record["desk_id"]))
         self.assertIn("desk_incidents", calls[-1].args[0])
 
         self.connect.assert_called_once()
@@ -60,25 +49,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertIs(self.connection.__exit__.call_args.args[0], psycopg2.Error)
         self.connection.close.assert_called_once()
 
-    def test_identity_has_no_reading(self):
-        desk_command_repository.save_desk_identity(sample_desk())
-        self.cursor.execute.assert_called_once()
-        self.assertNotIn("desk_readings", self.cursor.execute.call_args.args[0])
-
-    def test_command_keeps_requested_height(self):
-        self.assertEqual(desk_command_repository.save_command("desk-1", 2000, "accepted"), 42)
-        self.assertEqual(self.cursor.execute.call_args.args[1], ("desk-1", 2000, "accepted"))
-
-    def test_invalid_status_does_not_open_a_connection(self):
-        with self.assertRaises(ValueError):
-            desk_command_repository.save_command("desk-1", 900, "complete")
-        self.connect.assert_not_called()
-
-    def test_uncertain_command_can_be_recorded(self):
-        self.assertEqual(desk_command_repository.save_command("desk-1", 1000, "unknown"), 42)
-        self.assertEqual(self.cursor.execute.call_args.args[1], ("desk-1", 1000, "unknown"))
-
     def test_desk_exists_handles_missing_row(self):
         self.cursor.fetchone.return_value = None
-        self.assertFalse(desk_command_repository.desk_exists("missing"))
+        self.assertFalse(desk_identity.desk_exists("missing"))
         self.connection.close.assert_called_once()

@@ -4,8 +4,8 @@ from urllib.error import HTTPError
 
 import pytest
 
-from Data import desk_api_client
-from Data.desk_api_client import DeskAPIError
+from DeskSystemPROJECT.Data import desk_api_client
+from DeskSystemPROJECT.Data.desk_api_client import DeskAPIError
 
 
 def test_set_desk_height_sends_put_with_expected_url_and_json():

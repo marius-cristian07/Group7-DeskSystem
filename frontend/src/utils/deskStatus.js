@@ -4,6 +4,7 @@
 
 export const DESK_STATE = Object.freeze({
   ERROR: 'error',
+  OFFLINE: 'offline',
   MOVING: 'moving',
   IDLE: 'idle',
 });
@@ -11,7 +12,7 @@ export const DESK_STATE = Object.freeze({
 // Prefer the backend's current classification. Historical errors never block movement.
 export function hasError(desk) {
   const status = String(desk.status ?? '').trim().toLowerCase();
-  return (desk.health != null && desk.health !== 'healthy') || Boolean(desk.fault_codes?.length)
+  return desk.online === false || (desk.health != null && desk.health !== 'healthy') || Boolean(desk.fault_codes?.length)
     || desk.is_anti_collision === true || status !== 'normal';
 }
 
@@ -25,13 +26,14 @@ export function getMovement(desk) {
 
 /** The one state that decides a card's colour. A problem outranks movement. */
 export function getDeskState(desk) {
+  if (desk.online === false) return DESK_STATE.OFFLINE;
   if (hasError(desk)) return DESK_STATE.ERROR;
   return getMovement(desk).direction === 'none' ? DESK_STATE.IDLE : DESK_STATE.MOVING;
 }
 
 /** Counts for the summary line above the grid. */
 export function summarize(desks) {
-  const counts = { total: desks.length, moving: 0, error: 0, idle: 0 };
+  const counts = { total: desks.length, moving: 0, error: 0, idle: 0, offline: 0 };
   for (const desk of desks) counts[getDeskState(desk)] += 1;
   return counts;
 }

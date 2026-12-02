@@ -6,12 +6,12 @@ export default function CleaningScheduleForm({ schedule, desks, timezone, limits
   const errorSummary = useRef(null);
   // copy existing values when editing and use defaults when creating
   const [form, setForm] = useState(() => schedule ? {
-    name: schedule.name, desk_ids: [...schedule.desk_ids],
+    kind: schedule.kind || 'cleaning', name: schedule.name, desk_ids: [...schedule.desk_ids],
     cleaning_height_mm: String(schedule.cleaning_height_mm),
-    return_height_mm: String(schedule.return_height_mm), start_time: schedule.start_time.slice(0, 5),
-    end_time: schedule.end_time.slice(0, 5), timezone: schedule.timezone, is_enabled: schedule.is_enabled,
+    return_height_mm: String(schedule.return_height_mm ?? ''), start_time: schedule.start_time.slice(0, 5),
+    end_time: schedule.end_time?.slice(0, 5) || '', timezone: schedule.timezone, is_enabled: schedule.is_enabled,
   } : {
-    name: '', desk_ids: [], cleaning_height_mm: '', return_height_mm: '',
+    kind: 'cleaning', name: '', desk_ids: [], cleaning_height_mm: '', return_height_mm: '',
     start_time: '18:00', end_time: '20:00', timezone, is_enabled: true,
   });
   const [errors, setErrors] = useState({});
@@ -58,7 +58,7 @@ export default function CleaningScheduleForm({ schedule, desks, timezone, limits
   );
   return (
     <section className="cleaning-panel" aria-labelledby={`${prefix}-title`}>
-      <h3 id={`${prefix}-title`}>{schedule ? 'Edit cleaning schedule' : 'New cleaning schedule'}</h3>
+      <h3 id={`${prefix}-title`}>{schedule ? 'Edit schedule' : 'New schedule'}</h3>
       <p>All daily times use <strong>{form.timezone}</strong>. Heights use millimetres.</p>
       <p>Changes apply to future occurrences. Editing is refused while a run is active or needs review. Disabling future occurrences keeps the current run’s authorized return.</p>
       <form onSubmit={submit} noValidate>
@@ -69,6 +69,9 @@ export default function CleaningScheduleForm({ schedule, desks, timezone, limits
         )}
         <fieldset disabled={busy || unavailable} className="cleaning-fields">
           <legend>Schedule configuration</legend>
+          <label>Schedule type<select value={form.kind} onChange={event => change('kind', event.target.value)}>
+            <option value="cleaning">Cleaning with sitting return</option><option value="standup">Group stand-up</option>
+          </select></label>
           {field('name', 'Schedule name', 'text', { required: true })}
           <fieldset className="cleaning-desk-picker" aria-describedby={`${prefix}-desks-help`}>
             <legend>Participating desks</legend>
@@ -86,12 +89,12 @@ export default function CleaningScheduleForm({ schedule, desks, timezone, limits
           </fieldset>
           <p className="cleaning-help">Allowed height range: {limits.min}–{limits.max} mm, enforced by the backend.</p>
           <div className="cleaning-columns">
-            {field('cleaning_height_mm', 'Cleaning height (mm)', 'number', { min: limits.min, max: limits.max, step: 1, required: true })}
-            {field('return_height_mm', 'Sitting return height (mm)', 'number', { min: limits.min, max: limits.max, step: 1, required: true })}
+            {field('cleaning_height_mm', form.kind === 'standup' ? 'Standing height (mm)' : 'Cleaning height (mm)', 'number', { min: limits.min, max: limits.max, step: 1, required: true })}
+            {form.kind === 'cleaning' && field('return_height_mm', 'Sitting return height (mm)', 'number', { min: limits.min, max: limits.max, step: 1, required: true })}
             {field('start_time', 'Daily start time', 'time', { required: true, step: 60 })}
-            {field('end_time', 'Daily end / return time', 'time', { required: true, step: 60 })}
+            {field('end_time', form.kind === 'cleaning' ? 'Daily end / return time' : 'Latest stand-up time', 'time', { required: true, step: 60 })}
           </div>
-          <p>{windowDescription(form.start_time, form.end_time)} Times follow {form.timezone}, including daylight-saving changes.</p>
+          <p>{form.kind === 'cleaning' ? windowDescription(form.start_time, form.end_time) : 'Desks rise once within the selected window and stay at the standing height.'}</p>
           <label><input type="checkbox" checked={form.is_enabled} onChange={(event) => change('is_enabled', event.target.checked)} /> Enable future occurrences</label>
         </fieldset>
         <div className="cleaning-actions">

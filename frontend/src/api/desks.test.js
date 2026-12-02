@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { getDesk, getDesks, getHealth, getJson } from './desks.js';
+import { getDesk, getDesks, getHealth, getJson, sendJson, moveDesk } from './desks.js';
 
 const originalFetch = globalThis.fetch;
 
@@ -38,7 +38,7 @@ test('getHealth requests the backend health endpoint', async () => {
   };
 
   assert.deepEqual(await getHealth(), { status: 'ok' });
-  assert.equal(requestedUrl, 'http://127.0.0.1:8080/api/health');
+  assert.equal(requestedUrl, '/api/health');
 });
 
 test('getDesks returns the desk array from the backend', async () => {
@@ -49,7 +49,7 @@ test('getDesks returns the desk array from the backend', async () => {
   };
 
   assert.deepEqual(await getDesks(), [sampleDesk]);
-  assert.equal(requestedUrl, 'http://127.0.0.1:8080/api/desks');
+  assert.equal(requestedUrl, '/api/desks');
 });
 
 test('getDesks accepts an empty array', async () => {
@@ -72,7 +72,7 @@ test('getDesk encodes desk IDs before adding them to the URL', async () => {
   assert.deepEqual(await getDesk('desk/with spaces'), sampleDesk);
   assert.equal(
     requestedUrl,
-    'http://127.0.0.1:8080/api/desks/desk%2Fwith%20spaces',
+    '/api/desks/desk%2Fwith%20spaces',
   );
 });
 
@@ -122,4 +122,22 @@ test('AbortError is not converted into a connection error', async () => {
   };
 
   await assert.rejects(getHealth(), (error) => error === abortError);
+});
+
+test('session mutations use the same origin and send only explicit input', async () => {
+  let captured;
+  globalThis.fetch = async (path, options) => {
+    captured = { path, options };
+    return response(null, { status: 204 });
+  };
+  assert.equal(await sendJson('/api/claim', 'DELETE'), null);
+  assert.equal(captured.path, '/api/claim');
+  assert.equal(captured.options.method, 'DELETE');
+  assert.equal(captured.options.credentials, 'same-origin');
+  assert.equal(captured.options.body, undefined);
+});
+
+test('an accepted request with an observed desk fault is reported to the operator', async () => {
+  globalThis.fetch = async () => response({ status: 'accepted', error: 'Collision detected.' });
+  await assert.rejects(moveDesk('alpha', 1000), /Collision detected/);
 });

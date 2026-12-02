@@ -22,12 +22,13 @@ export default function DeskCard({ desk, onSelect, selected, onToggle, locked, u
         </span>
         <span className="desk-card__id">{desk.desk_id}</span>
         <span className="desk-card__height">
-          <span className="desk-card__value">{desk.position_mm}</span> mm
+          <span className="desk-card__value">{desk.online === false ? '—' : desk.position_mm ?? '—'}</span> mm
         </span>
+        {desk.posture && <span className="desk-card__line">Posture: {desk.posture}</span>}
         <span className="desk-card__line">Status: <strong>{desk.status}</strong></span>
         {desk.is_anti_collision && <span className="desk-card__line">Anti-collision active</span>}
         <span className="desk-card__line">
-          {movement.direction === 'none' ? movement.label : `${movement.label} · ${movement.speed} mm/s`}
+          {desk.online === false ? (desk.last_seen_at ? 'Last seen ' + new Date(desk.last_seen_at).toLocaleTimeString() : 'No live reading') : movement.direction === 'none' ? movement.label : `${movement.label} · ${movement.speed} mm/s`}
         </span>
       </button>
       <label className="desk-select">

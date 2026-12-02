@@ -13,7 +13,7 @@ from DeskSystemPROJECT.group_operations_api import get_group_service, router
 class DashboardOperationsTests(unittest.TestCase):
     def test_reload_can_discover_warning_dispatch_and_cancelled_result(self):
         workflow = Mock()
-        workflow.api.get_desk.return_value = {"state": {"status": "Normal"}}
+        workflow.api.get_desk.return_value = {"state": {"status": "Normal", "speed_mms": 0}}
         clock = Mock(return_value=0)
         # Queue the worker without sending commands, to inspect the dispatch transition.
         service = GroupOperationService(lambda: workflow, clock=clock, spawn=Mock())
@@ -31,13 +31,8 @@ class DashboardOperationsTests(unittest.TestCase):
             self.assertEqual([op["state"] for op in current], ["pending_warning", "cancelled"])
             self.assertEqual(current[0]["reason"], scheduled.reason)
             self.assertEqual(current[1]["desks"][0]["result"], "cancelled")
-            # The dashboard acknowledges over HTTP. The Pico cannot use this route;
-            # it supplies its final button/clear result through the backend's board connection.
-            service.acknowledge(scheduled.operation_id, "pico")  # simulated USB ACTIVE reply
-            response = client.post(
-                f"{path}/{scheduled.operation_id}/acknowledge", json={"channel": "dashboard"}
-            )
-            self.assertEqual(response.status_code, 200)
+            # Publishing lists the warning without a browser heartbeat.
+            service.acknowledge(scheduled.operation_id, "pico")
             clock.return_value = service.settings.countdown_s
             service.finish_pico_warning(scheduled.operation_id)
             self.assertFalse(client.get(path + "/active-warning").json()["warning_active"])

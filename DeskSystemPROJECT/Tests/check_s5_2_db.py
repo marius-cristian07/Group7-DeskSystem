@@ -1,6 +1,7 @@
 """Optional real PostgreSQL smoke test. Creates/deletes ONLY its temporary S5-2 data."""
 
 from datetime import date, time
+from DeskSystemPROJECT.Domain.cleaning_schedule_timing import get_window_utc
 
 from DeskSystemPROJECT.Data import cleaning_schedule_repository as repo
 from DeskSystemPROJECT.Data.database import transaction
@@ -48,10 +49,12 @@ try:
     assert repo.get_schedule(day)["name"] == "S5-2 DB smoke: day"
 
     run_date = date(2031, 11, 17)  # No actual movements; scheduler should remain disabled.
-    run_id = repo.claim_cleaning_start(night, run_date)
+    schedule = repo.get_schedule(night)
+    start_at, end_at = get_window_utc(schedule, run_date)
+    run_id = repo.claim_cleaning_start(night, run_date, start_at, schedule)
     assert run_id is not None
-    assert repo.claim_cleaning_start(night, run_date) is None
-    assert repo.claim_cleaning_return(night, run_date) is None
+    assert repo.claim_cleaning_start(night, run_date, start_at, schedule) is None
+    assert repo.claim_cleaning_return(night, run_date, end_at) is None
     print("PASS: Unique start and blocked early return")
 
     assert repo.save_raise_operation(run_id, "smoke-test-operation") is True
@@ -69,8 +72,8 @@ try:
 
     assert repo.set_run_status(run_id, "raising", "cleaning")
     assert repo.disable_schedule(night)
-    assert repo.claim_cleaning_return(night, run_date) == run_id
-    assert repo.claim_cleaning_return(night, run_date) is None
+    assert repo.claim_cleaning_return(night, run_date, end_at)[0] == run_id
+    assert repo.claim_cleaning_return(night, run_date, end_at) is None
     assert repo.set_run_status(run_id, "returning", "completed")
     print("PASS: Return after disable, once per occurrence")
     print("ALL DATABASE SMOKE TESTS PASSED")

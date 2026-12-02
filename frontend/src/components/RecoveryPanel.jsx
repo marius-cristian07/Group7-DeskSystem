@@ -35,7 +35,6 @@ function LinkedOperation({ id, deskName }) {
 function ReviewForm({ kind, id, acknowledged, onSaved }) {
   const [decision, setDecision] = useState('');
   const [explanation, setExplanation] = useState('');
-  const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
@@ -45,8 +44,8 @@ function ReviewForm({ kind, id, acknowledged, onSaved }) {
     setBusy(true);
     setError('');
     const resolving = action === 'resolve';
-    const body = resolving ? { decision, explanation: explanation.trim(), resolved_by: name || null } :
-      { acknowledged_by: name || null };
+    const body = resolving ? { decision, explanation: explanation.trim() } :
+      {};
     try {
       const result = await getJson('/api/' + routes[kind] + '/' + encodeURIComponent(id) + '/' + action, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -62,7 +61,6 @@ function ReviewForm({ kind, id, acknowledged, onSaved }) {
   }
   return <form className="review-form" onSubmit={event => { event.preventDefault(); submit('resolve'); }}>
     <fieldset disabled={busy}><legend>Review {kind.toLowerCase()}</legend>
-      <label>Reviewer (optional)<input value={name} maxLength={100} onChange={e => setName(e.target.value)} /></label>
       {kind === 'Incident' && (acknowledged ? <p>Acknowledged {time(acknowledged)}</p> :
         <button type="button" onClick={() => submit('acknowledge')}>Acknowledge incident</button>)}
       <label>Decision<select required value={decision} onChange={e => setDecision(e.target.value)}>
@@ -78,8 +76,9 @@ function ReviewForm({ kind, id, acknowledged, onSaved }) {
   </form>;
 }
 
-export default function RecoveryPanel({ catalogue, desks, runs, liveError, lastUpdated }) {
+export default function RecoveryPanel({ catalogue, desks, liveError, lastUpdated }) {
   const [tab, setTab] = useState(tabs[0]);
+  const runs = useSavedResource('/api/cleaning-schedules/runs').data?.runs;
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
   const [message, setMessage] = useState('');
@@ -137,8 +136,8 @@ export default function RecoveryPanel({ catalogue, desks, runs, liveError, lastU
       {[r.raise_operation_id, r.return_operation_id].filter(Boolean).map(id => <LinkedOperation key={id} id={id} deskName={deskName} />)}
     </>, true);
   }
-    return <details className="recovery">
-    <summary id="recovery-title">Faults and recovery</summary>
+    return <section className="recovery">
+    <h2 id="recovery-title">Faults and recovery</h2>
     <h3>Current desk health</h3>
     {liveError ? <p>Live data unavailable. Current health is unknown.</p> : !lastUpdated ? <p>Checking live desks…</p> :
       problems.length ? <ul>{problems.map(d => <li key={d.desk_id}>{deskName(d.desk_id)} · {d.fault_codes?.length ?
@@ -167,5 +166,5 @@ export default function RecoveryPanel({ catalogue, desks, runs, liveError, lastU
           Page {offset / 20 + 1}
           <button disabled={data.next_offset == null} onClick={() => { setSelected(null); setOffset(data.next_offset); }}>Next</button></div>}
       </>}
-  </details>;
+  </section>;
 }

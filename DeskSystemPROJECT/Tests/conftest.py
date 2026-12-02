@@ -1,15 +1,11 @@
 """Shared pytest setup for the Sprint 2 tests."""
 import os
-import sys
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg2
 import pytest
 
-PROJECT_DIR = Path(__file__).resolve().parents[1]
-REPOSITORY_DIR = PROJECT_DIR.parent
-sys.path.insert(0, str(PROJECT_DIR))
+from DeskSystemPROJECT.Data.migrations import migrate
 
 
 @pytest.fixture(scope="session")
@@ -30,26 +26,10 @@ def test_database_url():
 
 @pytest.fixture(scope="session")
 def create_test_schema(test_database_url):
-    """Create a clean schema in the dedicated test database."""
-
-    migrations = sorted(
-        (REPOSITORY_DIR / "database").glob("[0-9][0-9][0-9]_*.sql")
-    )
-
-    with psycopg2.connect(test_database_url) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "DROP TABLE IF EXISTS desk_incidents, "
-                "group_operation_desks, group_operations, "
-                "cleaning_runs, cleaning_schedule_desks, "
-                "cleaning_schedules, desk_commands, desk_errors, "
-                "desk_readings, desk CASCADE;"
-            )
-
-            for migration in migrations:
-                cursor.execute(
-                    migration.read_text(encoding="utf-8")
-                )
+    """Run the same migrations as the launcher in the disposable test database."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("DATABASE_URL", test_database_url)
+        migrate()
 
 
 @pytest.fixture
@@ -61,7 +41,7 @@ def postgres_test_db(monkeypatch, test_database_url, create_test_schema):
     with psycopg2.connect(test_database_url) as connection:
         with connection.cursor() as cursor:
             cursor.execute(
-                "TRUNCATE desk_incidents, group_operation_desks, "
+                "TRUNCATE office_accounts, cleaning_schedules, review_records, desk_incidents, group_operation_desks, "
                 "group_operations, desk_commands, desk_errors, "
                 "desk_readings, desk RESTART IDENTITY CASCADE;"
             )

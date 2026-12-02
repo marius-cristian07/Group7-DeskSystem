@@ -1,70 +1,33 @@
-# Group7-DeskSystem
+# Group 7 · Smart Office Desk Coordination
 
-Smart Office Desk Coordination: a Python backend, a React frontend, and the WiFi2BLE desk simulator.
+A local React dashboard, Python service and PostgreSQL database coordinate simulated LINAK desks. A USB-connected Raspberry Pi Pico W warns the room before automatic movements and reminds the person at a claimed desk to stand.
 
-After the [first-time setup](SETUP.md), start the local app from the repository root:
+## Start the application
+
+Complete [first-time setup](SETUP.md) to install dependencies, configure the database and create the first Admin. From the repository root, in a terminal with `DATABASE_URL` set, start the launcher.
 
 ```powershell
 python run.py
 ```
 
-Open **http://127.0.0.1:5173**. The launcher runs all three services in this terminal; press **Ctrl+C** to stop them. It reads the local simulator key for the backend and uses the fast loopback addresses automatically. PostgreSQL continues running as your existing local service.
+On the first interactive launch, the terminal prompts for an Admin username and password if no Admin exists yet. Open [the local dashboard](http://127.0.0.1:5173) and sign in. The launcher prints database, scheduler and Pico readiness. Keep the terminal and computer running during a scheduled window. Ctrl+C stops the web application and simulator.
 
-For a repeatable group movement demo, use `python run.py --stable-simulator`.
-It starts two temporary desks without simulated users, collisions, or power-offs.
-See the [dashboard guide](frontend/README.md) for PostgreSQL and warning channel setup.
+## What each role can do
 
-- [Setup, startup, and troubleshooting](SETUP.md)
-- [Frontend data interface for S3-4](frontend/README.md)
-- [PostgreSQL setup](database/SETUP.md)
-- [CLI show, sync, and move commands](docs/sprint2-workflow.md)
-- [Backend API contract](docs/backend-api-contract.md)
-- [Simulator + database demo](docs/simulator-database-demo.md)
-- [Desk data contract and examples](docs/desk-data-contract.md)
+| User | Admin |
+| --- | --- |
+| Claim a desk and save sitting and standing heights. On a fresh login, confirm the previous desk if available or choose another. | Monitor the live fleet and individual faults, place desks on the floor plan and review weekly usage and maintenance flags. |
+| Check desk height, posture and continuous sitting time. Move to a saved height, acknowledge a reminder or snooze it for ten minutes. | Move a group, schedule a daily stand-up window or configure a cleaning raise and separate sitting return. |
+| Cancel an automatic movement involving the claimed desk before dispatch. | Cancel an automatic movement, review interrupted runs and create User or Admin accounts. |
 
-## Code layout
-
-- `run.py`: starts and stops the local services.
-- `DeskSystemPROJECT/config.py`: shared local addresses and environment settings.
-- `DeskSystemPROJECT/server.py`: HTTP routes and frontend response formatting.
-- `DeskSystemPROJECT/UI/`: command parsing and terminal output.
-- `DeskSystemPROJECT/Domain/`: the existing show, sync, and move workflows.
-- `DeskSystemPROJECT/Domain/group_operations.py`: group movements with a warning, cancel and monitoring ([docs](docs/group-operations.md)).
-- `DeskSystemPROJECT/Data/`: simulator requests and PostgreSQL persistence.
-- `frontend/src/api/` and `frontend/src/hooks/`: frontend requests and refresh state.
-- `wifi2ble-box-simulator/`: external simulator submodule.
+The default simulator moves desks only on command. Use `python run.py --stable-simulator` for two fresh desks and fault-free movement. The physical board is required to complete the automatic warning sequence. See [Pico firmware and wiring](pico-firmware/README.md) and [database setup](database/SETUP.md).
 
 ## Checks
 
-From the repository root:
-
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s DeskSystemPROJECT/Tests
+.\.venv\Scripts\python.exe -m pytest -q
+npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-The default Python tests use fake network and database dependencies; they do not move desks or write to your database.
-
-For the optional launcher integration check, stop the local app first, then run:
-
-```powershell
-$env:DESK_RUN_LIVE_TESTS = '1'
-.\.venv\Scripts\python.exe -m unittest DeskSystemPROJECT.Tests.test_live_integration -v
-Remove-Item Env:DESK_RUN_LIVE_TESTS
-```
-
-This check starts the real services on their usual ports with temporary simulator data, changes a test desk height, and verifies shutdown. It leaves your simulator data and PostgreSQL alone.
-
-## Running commands (In the second terminal, the terminal where you ran python run.py needs to be turned on)
-
-```powershell
-$env:DESK_API_KEY = (Get-Content .\wifi2ble-box-simulator\config\api_keys.json | ConvertFrom-Json)[0]
-$env:DESK_API_BASE_URL = "http://127.0.0.1:8000"
-$env:DATABASE_URL = "postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5432/group7_desksystem"
-```
-
-Example:
-```powershell	
-python DeskSystemPROJECT/DeskSystemPROJECT.py move 91:17:a4:3b:f4:4d 1000
-```
-
+The [setup guide](SETUP.md) covers the opt-in live launcher smoke test and its disposable database.

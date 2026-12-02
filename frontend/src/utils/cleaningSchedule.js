@@ -19,16 +19,20 @@ export function validateSchedule(form, limits) {
   const errors = {};
   if (!form.name.trim()) errors.name = 'Enter a schedule name.';
   if (!form.desk_ids.length) errors.desk_ids = 'Select at least one desk.';
-  for (const field of ['cleaning_height_mm', 'return_height_mm']) {
+  const cleaning = form.kind !== 'standup';
+  for (const field of cleaning ? ['cleaning_height_mm', 'return_height_mm'] : ['cleaning_height_mm']) {
     const height = Number(form[field]);
     if (!Number.isInteger(height) || height < limits.min || height > limits.max) {
       errors[field] = `Enter a whole number between ${limits.min} and ${limits.max} mm.`;
     }
   }
   if (!validTime(form.start_time)) errors.start_time = 'Enter a valid start time.';
-  if (!validTime(form.end_time)) errors.end_time = 'Enter a valid return time.';
+  if (cleaning && !errors.return_height_mm && Number(form.return_height_mm) >= Number(form.cleaning_height_mm)) {
+    errors.return_height_mm = 'Return height must be below cleaning height.';
+  }
+  if (!validTime(form.end_time)) errors.end_time = 'Enter a valid end time.';
   if (validTime(form.start_time) && form.start_time === form.end_time) {
-    errors.end_time = 'Return time must differ from start time.';
+    errors.end_time = 'End time must differ from start time.';
   }
   return errors;
 }
@@ -41,17 +45,11 @@ export function formatOccurrence(value, timezone) {
 
 // number inputs still give us text so convert heights before saving
 export function schedulePayload(form) {
+  const { return_height_mm, ...common } = form;
   return {
-    ...form, name: form.name.trim(),
-    cleaning_height_mm: Number(form.cleaning_height_mm),
-    return_height_mm: Number(form.return_height_mm),
+    ...common, name: form.name.trim(), cleaning_height_mm: Number(form.cleaning_height_mm),
+    ...(form.kind === 'standup' ? {} : { return_height_mm: Number(return_height_mm) }),
   };
-}
-
-export function runProblems(run) {
-  // check every desk in both movements rather than only the run status
-  const results = (run.operations || []).flatMap((operation) => operation.desks || []);
-  return results.filter((result) => !['pending', 'moving', 'reached'].includes(result.result));
 }
 
 export function runLabel(run) {

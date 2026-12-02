@@ -22,7 +22,6 @@ _DESK_COLUMNS = (
     "desk_id",
     "result",
     "detail",
-    "command_id",
     "command_status",
     "accepted_position_mm",
     "last_position_mm",
@@ -231,15 +230,14 @@ def mark_interrupted_operations():
         cursor.execute(
             """
             UPDATE group_operations
-            SET state = 'interrupted',
-                review_state = 'needs_review',
+            SET state = CASE WHEN state IN ('pending_warning','countdown') THEN 'cancelled' ELSE 'interrupted' END,
+                review_state = CASE WHEN state IN ('pending_warning','countdown') THEN 'not_required' ELSE 'needs_review' END,
                 finished_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP,
                 blocked_code = 'interrupted_by_restart',
-                blocked_message =
-                    'The backend stopped before this operation finished '
-                    '(last state: ' || state || '). '
-                    'It was not resumed and needs review.'
+                blocked_message = CASE WHEN state IN ('pending_warning','countdown')
+                    THEN 'The warning was cancelled on restart before dispatch.'
+                    ELSE 'The backend stopped during movement. Check the desk before continuing.' END
             WHERE operation_id = ANY(%s)
             """,
             (operation_ids,),

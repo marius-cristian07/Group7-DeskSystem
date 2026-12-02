@@ -17,7 +17,7 @@ From the repository root:
 python run.py
 ```
 
-Open **http://127.0.0.1:5173** to show available desks. You can also show `http://127.0.0.1:8080/api/desks` for the backend JSON response; this address contains no simulator key.
+Open **http://127.0.0.1:5173** and sign in as Admin to show available desks. The authenticated backend JSON is available at `http://127.0.0.1:8080/api/desks` when using the default port.
 
 The simulator may move desks and power them off during normal operation. For a more predictable exercise, use the manual simulator commands in [SETUP.md](../SETUP.md) with `--no-user-simulation --desk-poweroff-chance 0 --desk-collision-chance 0` instead of running the launcher. Saved collision and power-off settings in `wifi2ble-box-simulator/data/desks_state.json` override those flags; check them with the simulator stopped.
 

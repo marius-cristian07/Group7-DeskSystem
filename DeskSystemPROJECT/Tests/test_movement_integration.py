@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 from DeskSystemPROJECT.Domain.desk_workflow import DeskWorkflow
+from DeskSystemPROJECT.accounts import current_account
 from DeskSystemPROJECT.server import app, get_movement_workflow
 
 
@@ -44,22 +45,19 @@ class MovementIntegrationTests(unittest.TestCase):
             thread = threading.Thread(target=simulator.serve_forever, daemon=True)
             thread.start()
             try:
-                readings, commands = Mock(), Mock()
+                readings = Mock()
                 readings.save_desk.return_value = 7
-                commands.desk_exists.return_value = True
-                commands.save_command.return_value = 8
                 workflow = DeskWorkflow(
                     f"http://127.0.0.1:{simulator.server_port}", "test-key",
-                    readings=readings, commands=commands, connect=Mock(),
+                    readings=readings, connect=Mock(),
                 )
                 with patch.dict(os.environ, {"DATABASE_URL": ""}), patch.dict(
-                    app.dependency_overrides, {get_movement_workflow: lambda: workflow},
+                    app.dependency_overrides, {get_movement_workflow: lambda: workflow, current_account: lambda: {"role": "admin", "username": "test", "desk_id": None}},
                 ), TestClient(app) as client:
                     response = client.post("/api/desks/desk-1/height", json={"target_position_mm": 1000})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["status"], "accepted")
-                self.assertEqual(response.json()["command_id"], 8)
-                commands.save_command.assert_called_once_with("desk-1", 1000, "accepted")
+                self.assertNotIn("command_id", response.json())
                 readings.save_desk.assert_called_once()
                 self.assertEqual(desk.get_target_position(), 1000)
                 # Acceptance precedes movement; advance the real simulator one tick.

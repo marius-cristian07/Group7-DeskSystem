@@ -38,7 +38,7 @@ def check_setup():
     if not node or not (FRONTEND / "node_modules/vite/bin/vite.js").is_file():
         raise RuntimeError("Install Node.js and run npm install in frontend/. See SETUP.md.")
     result = subprocess.run(
-        [python, "-c", "import fastapi, uvicorn"], capture_output=True, text=True,
+        [python, "-c", "import fastapi, uvicorn, psycopg2, serial"], capture_output=True, text=True,
     )
     if result.returncode:
         raise RuntimeError("Install the Python packages from requirements.txt. See SETUP.md.")
@@ -183,6 +183,22 @@ def main(*, stable_simulator=False, stable_desks=2):
             process, reader = start_process(name, command, cwd, env, api_key)
             processes.append((name, process, reader))
             wait_until_ready(name, port, path, processes)
+        with urlopen(f"http://127.0.0.1:{BACKEND_PORT}/api/readiness", timeout=3) as response:
+            status = json.load(response)
+        print(f"Database: {'ready' if status['database'] else 'unconfigured'} | "
+              f"Scheduler: {'ready' if status['scheduler'] else 'off'} | "
+              f"USB Pico: {'connected' if status['pico']['connected'] else 'offline'}")
+        if status["database"] and status.get("needs_admin"):
+            username = None
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                try:
+                    username = input("First Admin username [admin]: ").strip() or "admin"
+                except EOFError:
+                    pass
+            if username is None:
+                print("Initial Admin setup: python run.py --create-admin USERNAME")
+            elif subprocess.call([python, "-m", "DeskSystemPROJECT.setup_admin", username], cwd=ROOT):
+                raise RuntimeError("Initial Admin setup did not finish. Run python run.py --create-admin USERNAME.")
         print(f"\nOpen http://127.0.0.1:{FRONTEND_PORT} — press Ctrl+C to stop all three services.\n", flush=True)
         while True:
             for name, process, _ in processes:
@@ -206,7 +222,13 @@ if __name__ == "__main__":
                         help="Start two fresh desks for repeatable group movements.")
     parser.add_argument("--stable-desks", type=int, metavar="N",
                         help="With --stable-simulator: number of fresh desks, 2 to 50 (default 2).")
+    parser.add_argument("--create-admin", metavar="USERNAME", help="Create the first Admin using a private password prompt.")
     arguments = parser.parse_args()
+    if arguments.create_admin:
+        # Use the project interpreter even when run.py is launched with system Python.
+        interpreter = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        raise SystemExit(subprocess.call([str(interpreter) if interpreter.is_file() else sys.executable,
+                                          "-m", "DeskSystemPROJECT.setup_admin", arguments.create_admin], cwd=ROOT))
     if arguments.stable_desks is not None and not arguments.stable_simulator:
         parser.error("--stable-desks needs --stable-simulator")
     if arguments.stable_desks is not None and not 2 <= arguments.stable_desks <= 50:

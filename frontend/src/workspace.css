@@ -1,0 +1,45 @@
+:root { --brand: #236852; --highlight: #e4efea; }
+* { box-sizing: border-box; }
+body { font-family: 'Segoe UI', system-ui, sans-serif; }
+.app { padding: clamp(18px, 3vw, 40px); }
+.session-header, .section-head, .session-controls, .workspace-nav, .button-row { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
+.session-header, .section-head { justify-content: space-between; }
+.session-header { padding: 8px 0 24px; border-bottom: 1px solid var(--border); }
+h1, h2, h3, p { overflow-wrap: anywhere; } .session-header h1, .signin h1 { font-size: clamp(1.7rem, 3.5vw, 2.45rem); letter-spacing: -.045em; margin: .15em 0; }
+.brand { color: var(--brand); font-size: .85rem; font-weight: 700; margin: 0; }
+.session-controls, .muted, .section-head small { color: var(--muted); font-size: .93rem; }
+.pico-status { display: inline-flex; gap: .4rem; align-items: center; }
+.pico-status i { border-radius: 50%; width: .6rem; height: .6rem; background: var(--muted); }
+.pico-status .online { background: var(--idle); }
+.workspace-nav { gap: .3rem; padding: 15px 0; border-bottom: 1px solid var(--border); }
+.workspace-nav button, .app button, .signin button { font: inherit; cursor: pointer; }
+.workspace-nav button, .session-header button, .panel button, .button-row button, .history__controls button {
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: .5rem; padding: .55rem .85rem;
+}
+.workspace-nav button { background: transparent; border-color: transparent; }
+.workspace-nav button[aria-current="page"] { color: var(--brand); background: var(--highlight); font-weight: 650; }
+.app .primary, .signin .primary { color: white; background: #236852; border: 1px solid #236852; border-radius: .5rem; padding: .65rem 1rem; font-weight: 600; }
+.app button:disabled, .signin button:disabled { opacity: .55; cursor: not-allowed; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: .85rem; padding: clamp(15px, 2.5vw, 28px); margin-block: 18px; }
+.panel h2, .panel h3 { margin-top: 0; } .panel .section-head h2 { margin: 0; }
+.control-form { display: grid; max-width: 470px; gap: 14px; } .control-form label { display: grid; gap: 4px; font-size: .95rem; }
+.control-form > .primary { justify-self: start; } .control-form input, .control-form select, .cleaning-fields select { width: 100%; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: .45rem; padding: .55rem .65rem; font: inherit; min-width: 0; }
+.field-pair { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .8rem; }
+.control-form p:empty { display: none; } .control-form p { margin: 0; }
+.signin { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.signin .panel { width: min(100%, 410px); } .signin h1 { margin-bottom: 22px; }
+.metrics { display: flex; gap: clamp(1rem, 4vw, 3rem); flex-wrap: wrap; padding-block: 18px; }
+.metrics span, .metrics strong { display: block; } .metrics span { font-size: .9rem; color: var(--muted); }
+.metrics strong { font-size: 1.6rem; text-transform: capitalize; }
+.nudge { border-inline-start: .45rem solid #cd9600; }
+.floor-scroll, .report-scroll { max-width: 100%; overflow: auto; }
+.floor-grid { --cell: 110px; display: grid; min-width: calc(var(--columns) * var(--cell)); grid-template-columns: repeat(var(--columns), minmax(var(--cell), 1fr));
+  grid-template-rows: repeat(var(--rows), 80px); border: 1px solid var(--border); background-color: var(--bg);
+  background-image: linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px);
+  background-size: calc(100% / var(--columns)) 80px; }
+.floor-grid .floor-desk { margin: 5px; padding: 5px; border-left: 4px solid var(--idle); } .floor-grid .floor-error { border-left-color: var(--error); } .floor-grid .floor-moving { border-left-color: var(--moving); }
+.floor-grid .floor-offline { border-left-color: var(--muted); } .floor-grid .floor-desk[aria-pressed=true] { outline: 2px solid var(--focus); }
+.floor-desk strong, .floor-desk span { display: block; overflow-wrap: anywhere; } .floor-desk span { font-size: .8rem; text-transform: capitalize; }
+.floor-scroll + .control-form { margin-top: 1.25rem; } .report { width: 100%; border-collapse: collapse; } .report td, .report th { padding: .65rem; text-align: left; border-bottom: 1px solid var(--border); }
+@media (prefers-color-scheme: dark) { :root { --brand: #92dfbe; --highlight: #193a31; } }
+@media (max-width: 520px) { .session-controls { align-items: flex-start; } .field-pair { grid-template-columns: 1fr; } }

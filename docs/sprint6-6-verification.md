@@ -22,7 +22,7 @@ This runs the Node built-in test runner for API-client and desk-status tests. Th
 python -m pytest DeskSystemPROJECT/Tests -v
 ```
 
-The default suite uses mocks/fakes for simulator and database calls. PostgreSQL tests skip unless `TEST_DATABASE_URL` is configured.
+The default suite covers the service logic, simulator behavior, and USB message handling. Supplying `TEST_DATABASE_URL` also enables the PostgreSQL tests.
 
 ### 3. PostgreSQL persistence tests
 
@@ -39,10 +39,10 @@ $env:TEST_DATABASE_URL = "postgresql://USER:PASSWORD@127.0.0.1:5432/group7_desks
 Then run:
 
 ```bash
-python -m pytest DeskSystemPROJECT/Tests/test_s6_2_persistence.py -v
+python -m pytest DeskSystemPROJECT/Tests/test_s6_2_persistence.py DeskSystemPROJECT/Tests/test_scheduled_office_integration.py -v
 ```
 
-The test fixture refuses database names that do not end in `_test`. It drops/recreates project tables, so never point this variable at a development or production database.
+The fixture requires a disposable database name ending in `_test`. It applies migrations and clears test data between cases. The scheduler integration tests use signed-in Admin and User sessions, the simulator's HTTP interface, and a simulated USB board. They verify the actual target requests, final heights, and persisted run outcomes.
 
 ### 4. Optional simulator HTTP integration
 
@@ -66,21 +66,24 @@ The tests create in-memory simulator desks and use a temporary HTTP server; they
 | Resolution requires fresh healthy desk checks and does not issue movement | `test_s6_6_acceptance.py` and review API tests | Record test run |
 | Historical desk history is available without live simulator | `test_history_api.py` | Record test run |
 | Frontend displays fault states consistently | `frontend/src/utils/deskStatus.test.js` | Record `npm test` |
+| Scheduled cleaning raises and returns with a User logged in, including restart after a confirmed raise | `test_scheduled_office_integration.py` | Record PostgreSQL integration run |
+| Pico cancellation on either cleaning leg prevents dispatch and replay | `test_scheduled_office_integration.py` | Record PostgreSQL integration run |
+| Scheduled stand-up raises once within the window | `test_scheduled_office_integration.py` | Record PostgreSQL integration run |
 | Pico warning/cancel works on the actual board | Manual hardware checklist below | Must be verified physically |
 
-## Physical Pico checklist (manual; do not mark passed from mocks)
+## Physical Pico checks
 
-- [ ] Board connected before warning: expected active/countdown response received.
-- [ ] USB removed before warning: warning device shown unavailable; dispatch is blocked.
-- [ ] USB removed during countdown: missing final confirmation blocks dispatch.
-- [ ] Pico reset during countdown: operation remains cancelled/uncertain; no stale release after reconnect.
-- [ ] Button short press cancels; held press behaviour is recorded.
-- [ ] Button press at countdown boundary is tested repeatedly.
-- [ ] LED, buzzer and button wiring matches firmware constants.
-- [ ] Wi-Fi health check works at the configured host/port; warning transport remains USB.
-- [ ] Demonstration confirms button cancellation is not represented as a physical emergency stop after dispatch.
+Use the Pico W firmware and pin assignments in the [board guide](../pico-firmware/README.md). Record the tester, date, expected behavior, observed result and evidence for each physical check.
 
-For every item, record tester, date/time, expected result, observed result, and evidence (test output, screenshot, or short video). Never mark a physical test passed based only on a mocked serial response.
+- [ ] The dashboard reports a connected board after the USB handshake. Disconnect and reconnect the single Pico and check that its status follows the connection.
+- [ ] While signed in as a User at a claimed sitting desk, verify a slow red flash and one short chirp when the reminder is due. A short press acknowledges. A press held for one second snoozes for ten minutes. Check the User's dashboard for the result.
+- [ ] Switch to an Admin account and verify that the previous User's reminder clears from the shared board.
+- [ ] Start a group or scheduled movement and observe the fast red flash, pulsing buzzer and dashboard warning. A movement warning takes priority over an active posture reminder.
+- [ ] Press the physical button during a raise and during a return, in separate runs. Check each target's actual height and the group result. Repeat near the countdown boundary and with the button already held.
+- [ ] Disconnect USB before a warning and again during a countdown. Verify that every target stays still. Reconnect and verify that a fresh request can complete.
+- [ ] Reset the board during a countdown and verify that the interrupted operation cannot release later.
+- [ ] With the User still signed in and the browser closed, allow both cleaning warnings to complete. Confirm the rise and the scheduled return at the desks.
+- [ ] Inspect cancellation before dispatch separately from controller behavior after dispatch.
 
 ## Test evidence record
 

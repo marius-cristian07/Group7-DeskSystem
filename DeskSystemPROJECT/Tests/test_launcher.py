@@ -17,6 +17,9 @@ class LauncherTests(unittest.TestCase):
         self.enterContext(patch.object(run, "check_setup", return_value=("python", "node")))
         self.enterContext(patch.object(run, "read_api_key", return_value="private-key"))
         self.started = []
+        import json
+        self.enterContext(patch.object(run, "urlopen", return_value=contextlib.nullcontext(
+            io.BytesIO(json.dumps({"database":True,"scheduler":True,"pico":{"connected":False}}).encode()))))
 
         # Record startup arguments without creating real server processes.
         def start(*args):
@@ -40,8 +43,17 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(env.get("DESK_API_KEY"), "private-key" if name == "backend" else None)
             self.assertEqual(env.get("DATABASE_URL"), "private-db" if name == "backend" else None)
         self.assertEqual(self.started[1][3]["DESK_API_BASE_URL"], "http://127.0.0.1:8000")
-        self.assertEqual(self.started[2][3]["VITE_API_BASE_URL"], "http://127.0.0.1:8080")
+        self.assertEqual(self.started[2][3]["VITE_API_BASE_URL"], f"http://127.0.0.1:{run.BACKEND_PORT}")
         self.assertIn("--strictPort", self.started[2][1])
+
+    def test_first_launch_with_redirected_output_prints_bootstrap_and_stays_up(self):
+        readiness = io.BytesIO(b'{"database":true,"scheduler":true,"pico":{"connected":false},"needs_admin":true}')
+        with patch.object(run, "urlopen", return_value=contextlib.nullcontext(readiness)), \
+             patch.object(run.sys.stdin, "isatty", return_value=True), \
+             patch.object(run.time, "sleep", side_effect=KeyboardInterrupt), \
+             patch("builtins.input", side_effect=AssertionError("Output is redirected")):
+            self.assertEqual(run.main(), 0)
+            self.assertIn("--create-admin", run.sys.stdout.getvalue())
 
     def test_startup_failure_cleans_up_started_services(self):
         self.ready.side_effect = [None, RuntimeError("backend failed")]

@@ -1,33 +1,17 @@
-// All browser requests to the Python backend go through this file.
-// getJson handles HTTP, JSON, and error messages; the exported functions choose
-// the route. useDesks calls getDesks and decides when to refresh the page.
-
-/**
- * The Python backend is the only API used by the frontend. Its list endpoint
- * returns Desk[] directly; the single-desk endpoint returns one Desk.
- *
- * @typedef {{time_s: number, errorCode: number}} DeskError
- * @typedef {{desk_id: string, name: string, position_mm: number,
- *   speed_mms: number, status: string, is_anti_collision: boolean,
- *   last_errors: DeskError[]}} Desk
- */
-
-// Remove trailing slashes so joining the address and route gives one slash.
 import { isValidHeight } from '../utils/height.js';
-
-const backendUrl = (import.meta.env?.VITE_API_BASE_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
 
 // signal is optional: the hook passes an AbortController's signal so it can
 // stop a request when the user leaves the page. Callers may omit the options.
 export async function getJson(path, { signal, ...requestOptions } = {}) {
   let response;
   try {
-    response = await fetch(`${backendUrl}${path}`, { ...requestOptions, signal });
+    response = await fetch(path, { credentials: 'same-origin', ...requestOptions, signal });
   } catch (error) {
     if (error.name === 'AbortError') throw error;
     throw new Error('Cannot connect to the Python backend. Check that it is running.');
   }
 
+  if (response.status === 204) return null;
   let body;
   try {
     body = await response.json();
@@ -39,6 +23,9 @@ export async function getJson(path, { signal, ...requestOptions } = {}) {
 
   // Fetch resolves on HTTP errors too; FastAPI puts the reason in detail.
   if (!response.ok) {
+    if (response.status === 401 && typeof window !== 'undefined' && !['/api/login', '/api/me'].includes(path)) {
+      window.dispatchEvent(new Event('session-expired'));
+    }
     let detail = typeof body?.detail === 'string' ? body.detail : `HTTP ${response.status}`;
     // show the field errors returned by the backend
     if (Array.isArray(body?.detail)) {
@@ -89,4 +76,21 @@ export async function requestDeskHeight(deskId, target) {
     throw new Error('Acceptance could not be confirmed. Check the desk height before sending a request.');
   }
   return result;
+}
+
+export function sendJson(path, method, data) {
+  const options = { method, signal: AbortSignal.timeout(10000) };
+  if (data !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(data);
+  }
+  return getJson(path, options);
+}
+
+export async function moveDesk(deskId, height) {
+  const result = await requestDeskHeight(deskId, height);
+  if (result.error || result.status !== 'accepted') {
+    throw new Error(result.error || 'Movement could not be confirmed. Check the desk before another request.');
+  }
+  return ['Desk accepted the request for ' + height + ' mm.', result.follow_up_error].filter(Boolean).join(' ');
 }

@@ -25,7 +25,7 @@ from DeskSystemPROJECT.Domain.group_operations import (
     DeskBusyError,
 )
 
-from DeskSystemPROJECT.server import warn_before_movement
+from DeskSystemPROJECT.pico_bridge import warn_before_movement
 
 
 class FakeClock:
@@ -40,14 +40,13 @@ class GroupOperationIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.clock = FakeClock()
         self.workflow = Mock()
-        self.workflow.api.get_desk.return_value = {"state": {"status": "Normal"}}
+        self.workflow.api.get_desk.return_value = {"state": {"status": "Normal", "speed_mms": 0}}
         self.workflow.connect.return_value.close = Mock()
         self.spawn = Mock()
         self.settings = GroupOperationSettings(
             countdown_s=10,
             ack_timeout_s=15,
             stale_s=15,
-            required_channels=("pico", "dashboard"),
             monitor_timeout_s=2,
             monitor_poll_s=0.1,
         )
@@ -63,14 +62,12 @@ class GroupOperationIntegrationTests(unittest.TestCase):
     def create(self, desks=("desk-a",)):
         return self.service.create(list(desks), 1000)
 
-    def acknowledge_both(self, operation_id):
-        self.service.acknowledge(operation_id, "pico")
-        return self.service.acknowledge(operation_id, "dashboard")
+    def acknowledge_board(self, operation_id):
+        return self.service.acknowledge(operation_id, "pico")
 
-    def test_no_dispatch_until_both_channels_acknowledge_and_countdown_finishes(self):
+    def test_no_dispatch_until_board_acknowledges_and_countdown_finishes(self):
         operation = self.create()
 
-        self.service.acknowledge(operation.operation_id, "dashboard")
         self.assertEqual(self.service.get(operation.operation_id).state, "pending_warning")
         self.spawn.assert_not_called()
 
@@ -114,7 +111,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
 
     def test_stale_warning_acknowledgement_blocks_without_dispatch(self):
         operation = self.create()
-        self.acknowledge_both(operation.operation_id)
+        self.acknowledge_board(operation.operation_id)
         self.clock.now = 26  # countdown ended at 10; last acknowledgement is 26 seconds old
         self.service.tick()
 
@@ -125,7 +122,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
 
     def test_cancellation_after_dispatch_boundary_is_refused(self):
         operation = self.create()
-        self.acknowledge_both(operation.operation_id)
+        self.acknowledge_board(operation.operation_id)
         self.clock.now = 10
         self.service.finish_pico_warning(operation.operation_id)
 
@@ -141,12 +138,11 @@ class GroupOperationIntegrationTests(unittest.TestCase):
             self.create()
 
         with self.assertRaises(DeskBusyError):
-            with self.service.reserve_single("desk-a"):
-                pass
+            self.service.move_one("desk-a", 950, self.workflow)
 
     def test_preflight_fault_prevents_warning_and_releases_reservation(self):
         self.workflow.api.get_desk.return_value = {
-            "state": {"status": "Error", "isAntiCollision": False}
+            "state": {"status": "Error", "isAntiCollision": False, "speed_mms": 0}
         }
         with self.assertRaises(GroupOperationError) as error:
             self.create()
@@ -154,20 +150,20 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         self.spawn.assert_not_called()
 
         # A failed preflight must not leave a desk permanently reserved.
-        self.workflow.api.get_desk.return_value = {"state": {"status": "Normal"}}
+        self.workflow.api.get_desk.return_value = {"state": {"status": "Normal", "speed_mms": 0}}
         self.assertEqual(self.create().state, "pending_warning")
 
     def test_successful_group_dispatch_is_monitored_until_every_desk_reaches_target(self):
         from DeskSystemPROJECT.Domain.desk_workflow import MoveResult
 
         operation = self.create(("desk-a", "desk-b"))
-        self.acknowledge_both(operation.operation_id)
+        self.acknowledge_board(operation.operation_id)
         self.clock.now = 10
         self.service.finish_pico_warning(operation.operation_id)
 
         self.workflow.request_height.side_effect = [
-            MoveResult("desk-a", 1000, "accepted", accepted_mm=1000, command_id=11),
-            MoveResult("desk-b", 1000, "accepted", accepted_mm=1000, command_id=12),
+            MoveResult("desk-a", 1000, "accepted", accepted_mm=1000),
+            MoveResult("desk-b", 1000, "accepted", accepted_mm=1000),
         ]
         self.workflow.api.get_desk.return_value = {
             "state": {"status": "Normal", "position_mm": 1000, "speed_mms": 0}
@@ -181,15 +177,12 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         self.assertEqual([desk.result for desk in result.desks], ["reached", "reached"])
         self.assertEqual(self.workflow.request_height.call_count, 2)
 
-    def create_automatic_with_dashboard_ack(self):
-        # Even a dashboard-only configuration must require the Pico for automatic moves.
-        self.service.settings = GroupOperationSettings(required_channels=("dashboard",))
-        operation = self.service.create(["desk-a"], 1000, automatic=True)
-        self.service.acknowledge(operation.operation_id, "dashboard")
+    def create_automatic(self):
+        operation = self.service.create(["desk-a"], 1000)
         return operation.operation_id
 
     def test_automatic_move_is_blocked_when_pico_never_acknowledges(self):
-        operation_id = self.create_automatic_with_dashboard_ack()
+        operation_id = self.create_automatic()
         self.clock.now = self.service.settings.ack_timeout_s
         self.service.tick()
 
@@ -201,7 +194,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         self.workflow.request_height.assert_not_called()
 
     def test_automatic_move_is_cancelled_if_usb_disconnects_during_warning(self):
-        operation_id = self.create_automatic_with_dashboard_ack()
+        operation_id = self.create_automatic()
         port = Mock()
         port.read_until.side_effect = [
             f"ACTIVE {operation_id}\n".encode("ascii"),
@@ -222,7 +215,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         self.workflow.request_height.assert_not_called()
 
     def test_automatic_move_requires_clear_for_the_same_operation(self):
-        operation_id = self.create_automatic_with_dashboard_ack()
+        operation_id = self.create_automatic()
         port = Mock()
         port.read_until.side_effect = [
             f"ACTIVE {operation_id}\n".encode("ascii"),
@@ -237,7 +230,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         stop_event.wait.side_effect = finish_countdown
 
         # Let START receive ACTIVE, then let FINISH time out after the unrelated CLEAR.
-        with patch("DeskSystemPROJECT.server.time") as serial_time:
+        with patch("DeskSystemPROJECT.pico_bridge.time") as serial_time:
             serial_time.monotonic.side_effect = [0, 0, 0, 0, 1]
             with self.assertRaisesRegex(serial.SerialException, "No reply"):
                 warn_before_movement(port, self.service, operation_id, stop_event)
@@ -254,7 +247,7 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         for reply, expected_state in (("CANCEL", CANCELLED), ("CLEAR", DISPATCHING)):
             with self.subTest(reply=reply):
                 self.spawn.reset_mock()
-                operation_id = self.create_automatic_with_dashboard_ack()
+                operation_id = self.create_automatic()
                 port = Mock()
                 port.read_until.side_effect = [
                     f"ACTIVE {operation_id}\n".encode("ascii"),
@@ -281,15 +274,15 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         from DeskSystemPROJECT.Domain.desk_workflow import MoveResult
 
         operation = self.create()
-        self.acknowledge_both(operation.operation_id)
+        self.acknowledge_board(operation.operation_id)
         self.clock.now = 10
         self.service.finish_pico_warning(operation.operation_id)
 
         self.workflow.request_height.return_value = MoveResult(
-            "desk-a", 1000, "accepted", accepted_mm=1000, command_id=11,
+            "desk-a", 1000, "accepted", accepted_mm=1000,
         )
         self.workflow.api.get_desk.side_effect = [
-            {"state": {"status": "Normal"}},
+            {"state": {"status": "Normal", "speed_mms": 0}},
             {"state": {
                 "status": "Normal", "position_mm": 1000, "speed_mms": 0,
                 "isAntiCollision": True,
@@ -309,14 +302,14 @@ class GroupOperationIntegrationTests(unittest.TestCase):
         from DeskSystemPROJECT.Domain.desk_workflow import MoveResult
 
         operation = self.create(("desk-a", "desk-b"))
-        self.acknowledge_both(operation.operation_id)
+        self.acknowledge_board(operation.operation_id)
         self.clock.now = 10
         self.service.finish_pico_warning(operation.operation_id)
 
         def send(desk_id, target):
             if desk_id == "desk-a":
-                return MoveResult(desk_id, target, "accepted", accepted_mm=target, command_id=21)
-            return MoveResult(desk_id, target, "failed", command_id=22)
+                return MoveResult(desk_id, target, "accepted", accepted_mm=target)
+            return MoveResult(desk_id, target, "failed")
 
         self.workflow.request_height.side_effect = send
         self.workflow.api.get_desk.return_value = {

@@ -11,19 +11,24 @@
 
 import argparse
 import sys
+import os
+import getpass
+import json
+from http.cookiejar import CookieJar
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import build_opener, HTTPCookieProcessor, Request
 
-from ..config import DEFAULT_BASE_URL, get_simulator_config
-from ..Domain.desk_workflow import STATUS_ACCEPTED, STATUS_UNKNOWN, DeskWorkflow, WorkflowError
-
-# The simulator moves desks once per second, so a reading taken at the same
-# instant as the request would still show the desk standing still.
-DEFAULT_WAIT_S = 2
+from ..config import BACKEND_PORT, DEFAULT_BASE_URL, get_simulator_config
+from ..Domain.desk_workflow import DeskWorkflow, WorkflowError, validate_movement
 
 EPILOG = f"""\
 environment variables:
-  DESK_API_KEY        API key of the simulator (required)
+  DESK_API_KEY        Simulator key for show/sync
   DESK_API_BASE_URL   simulator address (default: {DEFAULT_BASE_URL})
-  DATABASE_URL        PostgreSQL connection URL (required by sync and move)
+  DATABASE_URL        PostgreSQL connection URL for sync
+  DESK_SESSION_TOKEN  Existing signed-in session for move (optional)
+  DESK_BACKEND_URL    Application address for move (default http://127.0.0.1:{BACKEND_PORT})
 
 examples:
   python DeskSystemPROJECT.py sync
@@ -41,17 +46,6 @@ def positive_height(text):
         ) from None
     if value <= 0:
         raise argparse.ArgumentTypeError("the height must be greater than 0 mm")
-    return value
-
-
-def non_negative_seconds(text):
-    """argparse type for the optional wait before the follow-up reading."""
-    try:
-        value = float(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds") from None
-    if value < 0:
-        raise argparse.ArgumentTypeError("the wait cannot be negative")
     return value
 
 
@@ -76,12 +70,7 @@ def build_parser():
     move = commands.add_parser(
         "move",
         help="request a height for ONE desk (this moves the desk)",
-        description=(
-            "Request a target height for one desk. The request is saved in "
-            "desk_commands as accepted, failed, or unknown. Heights must be "
-            "680–1320 mm. If it was accepted, the desk "
-            "is read again and a new reading is saved."
-        ),
+        description="Sign in and request a target between 680 and 1320 mm.",
     )
     move.add_argument("desk_id", metavar="DESK_ID", help="ID of the desk, e.g. cd:fb:1a:53:fb:e6")
     move.add_argument(
@@ -90,14 +79,7 @@ def build_parser():
         type=positive_height,
         help="target height in millimetres",
     )
-    move.add_argument(
-        "--wait",
-        metavar="SECONDS",
-        type=non_negative_seconds,
-        default=DEFAULT_WAIT_S,
-        help="seconds to wait before the follow-up reading, so the desk has "
-        f"started moving; 0 reads straight away (default: {DEFAULT_WAIT_S})",
-    )
+    move.add_argument("--username", help="application username (prompted if omitted)")
     return parser
 
 
@@ -148,46 +130,46 @@ def run_sync(workflow, base_url):
     return 0 if report.failed == 0 else 1
 
 
-def run_move(workflow, desk_id, height_mm, wait_s):
-    print(f"Requesting {height_mm} mm for desk {desk_id} ...")
-    result = workflow.request_height(desk_id, height_mm, wait_s=wait_s)
+def run_move(desk_id, height_mm, username, env):
+    validate_movement(desk_id, height_mm)
+    base_url = env.get("DESK_BACKEND_URL", f"http://127.0.0.1:{BACKEND_PORT}").rstrip("/")
+    client = build_opener(HTTPCookieProcessor(CookieJar()))
+    existing_session = env.get("DESK_SESSION_TOKEN")
+    signed_in = False
 
-    if result.status == STATUS_ACCEPTED:
-        print(f"Request ACCEPTED: desk {result.desk_id} was asked to move to {result.requested_mm} mm.")
-        if result.accepted_mm != result.requested_mm:
-            print(
-                f"  The desk adjusted the target to {result.accepted_mm} mm "
-                f"(requested {result.requested_mm} mm)."
-            )
-    elif result.status == STATUS_UNKNOWN:
-        _error(f"Request UNKNOWN for desk {result.desk_id}: {result.error}")
-        _error("  The desk may have moved. Check its state before issuing another command.")
-    else:
-        _error(f"Request FAILED for desk {result.desk_id}: {result.error}")
+    def post(path, payload):
+        request = Request(base_url + path, data=json.dumps(payload).encode(),
+                          headers={"Content-Type": "application/json"}, method="POST")
+        if existing_session:
+            request.add_unredirected_header("Cookie", "desk_session=" + existing_session)
+        with client.open(request, timeout=15) as response:
+            return json.load(response)
 
-    # Report storage failures separately: the desk may already have accepted the move.
-    if result.command_id is not None:
-        print(f"  Recorded in desk_commands as command #{result.command_id} ({result.status}).")
-    else:
-        _error(f"  WARNING: the request could not be recorded in desk_commands: {result.record_error}")
-
-    if result.status == STATUS_ACCEPTED:
-        if result.reading:
-            r = result.reading
-            print(
-                f"  New reading #{r.reading_id} saved: {r.name} | {r.position_mm} mm | "
-                f"speed {r.speed_mms} mm/s | {r.status}"
-            )
-            print("  (The desk moves gradually, so the reading can still show it on its way.)")
+    try:
+        if not existing_session:
+            username = username or input("Username: ").strip()
+            post("/api/login", {"username": username, "password": getpass.getpass("Password: ")})
+            signed_in = True
+        result = post(f"/api/desks/{quote(desk_id, safe='')}/height", {"target_position_mm": height_mm})
+    except HTTPError as error:
+        if error.code == 403:
+            _error("Use an existing session for your claimed desk or sign in as Admin.")
         else:
-            _error(f"  WARNING: the follow-up reading was not saved: {result.reading_error}")
-
-        if result.outcome == "desk_error":
-            _error(f"  Desk fault detected: {', '.join(result.fault_codes)}. Check the desk before another command.")
-        elif result.outcome == "unverified":
-            _error("  Movement completion could not be verified. Check the desk before another command.")
-
-    return 0 if result.succeeded else 1
+            _error(f"Request refused by the application (HTTP {error.code}).")
+        return 1
+    except (OSError, URLError, ValueError, EOFError):
+        _error("Could not confirm the request. Check the desk before requesting another movement.")
+        return 1
+    finally:
+        if signed_in:
+            try:
+                post("/api/logout", {})
+            except (OSError, ValueError):
+                _error("The temporary session could not be signed out.")
+    print(f"{desk_id}: {result['status']} ({result['movement_outcome']})")
+    if result.get("error"):
+        _error(result["error"])
+    return 0 if result["status"] == "accepted" and not result.get("error") else 1
 
 
 def main(argv=None, env=None, workflow_factory=DeskWorkflow):
@@ -199,6 +181,13 @@ def main(argv=None, env=None, workflow_factory=DeskWorkflow):
         parser.print_help()
         return 0
 
+    if args.command == "move":
+        try:
+            return run_move(args.desk_id, args.height_mm, args.username, os.environ if env is None else env)
+        except WorkflowError as error:
+            _error(str(error))
+            return 1
+
     base_url, api_key = get_simulator_config(env)
     if not api_key:
         _error("Set DESK_API_KEY before starting the application.")
@@ -208,9 +197,7 @@ def main(argv=None, env=None, workflow_factory=DeskWorkflow):
     try:
         if args.command == "show":
             return run_show(workflow)
-        if args.command == "sync":
-            return run_sync(workflow, base_url)
-        return run_move(workflow, args.desk_id, args.height_mm, args.wait)
+        return run_sync(workflow, base_url)
     except WorkflowError as error:
         _error(f"Error: {error}")
         return 1

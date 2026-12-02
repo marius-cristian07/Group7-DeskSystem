@@ -1,6 +1,6 @@
 export default function StoredDesks({ catalogue, desks, lastUpdated, liveError, onSelect, disabled }) {
   const { data, error } = catalogue;
-  const online = new Set(desks.map(desk => desk.desk_id));
+  const online = new Set(desks.filter(d => d.online !== false).map(desk => desk.desk_id));
   return <details className="recovery">
     <summary>Stored desk history</summary>
     {error ? <p role="alert">{error}</p> : !data ? <p>Loading stored desks…</p> :

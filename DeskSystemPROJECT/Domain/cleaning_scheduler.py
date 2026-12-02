@@ -17,6 +17,9 @@ ONE_MINUTE = timedelta(minutes=1)
 
 
 class CleaningScheduler:
+    def __init__(self):
+        self.last_missed_check = None
+
     def get_due_actions(self, now=None):
         """Find start/return actions due right now, never overdue catch-up actions."""
         now = now or datetime.now(timezone.utc)
@@ -24,7 +27,7 @@ class CleaningScheduler:
             raise ValueError("now must have a timezone")
         now = now.astimezone(timezone.utc)
         today = now.astimezone(ZoneInfo("Europe/Copenhagen")).date()
-        actions = []
+        actions = [("return", schedule_id, day) for schedule_id, day in repository.due_returns(now)]
 
         for schedule in repository.list_schedules():
             for day in (today - timedelta(days=1), today):
@@ -32,11 +35,9 @@ class CleaningScheduler:
                     start, end = get_window_utc(schedule, day)
                 except ValueError:
                     continue
-                if schedule["is_enabled"] and start <= now < start + ONE_MINUTE:
+                deadline = end if schedule.get("kind") == "standup" else start + ONE_MINUTE
+                if schedule["is_enabled"] and start <= now < deadline:
                     actions.append(("start", schedule["schedule_id"], day))
-                # Disabling a schedule must not suppress an already-authorized return.
-                if end <= now < end + ONE_MINUTE:
-                    actions.append(("return", schedule["schedule_id"], day))
         return actions
 
     def check_operations(self, group_service):
@@ -59,7 +60,7 @@ class CleaningScheduler:
                 continue
             if status == "raising":
                 next_status = {
-                    "completed": "cleaning",
+                    "completed": "completed" if run.get("kind") == "standup" else "cleaning",
                     "cancelled": "cancelled",
                     "blocked": "blocked",
                 }.get(operation.state, "needs_review")
@@ -70,11 +71,7 @@ class CleaningScheduler:
     def mark_overdue(self, now):
         """If return time was missed, require review rather than a late movement."""
         for run in repository.get_unfinished_runs():
-            try:
-                _, end = get_window_utc(run, run["occurrence_date"])
-            except ValueError:
-                repository.set_run_status(run["run_id"], run["status"], "needs_review")
-                continue
+            end = run["end_at"]
             if run["status"] in ("raising", "cleaning") and now >= end + ONE_MINUTE:
                 repository.set_run_status(run["run_id"], run["status"], "needs_review")
             elif run["status"] == "returning" and now >= end + timedelta(minutes=5):
@@ -88,7 +85,8 @@ class CleaningScheduler:
                 continue
             for day in (today - timedelta(days=1), today):
                 try:
-                    start, _ = get_window_utc(schedule, day)
+                    start, end = get_window_utc(schedule, day)
+                    deadline = end if schedule.get("kind") == "standup" else start + ONE_MINUTE
                 except ValueError:
                     # For a skipped DST time, obtain an approximate UTC instant
                     # only to mark it for review; NEVER use it for movement.
@@ -96,7 +94,8 @@ class CleaningScheduler:
                         day, schedule["start_time"], tzinfo=ZoneInfo(schedule["timezone"])
                     )
                     start = local.astimezone(timezone.utc)
-                if now >= start + ONE_MINUTE:
+                    deadline = start + ONE_MINUTE
+                if now >= deadline:
                     repository.claim_missed_start(schedule["schedule_id"], day, start)
 
     def tick(self, group_service, now=None):
@@ -108,30 +107,40 @@ class CleaningScheduler:
 
         self.check_operations(group_service)
         self.mark_overdue(now)
-        self.mark_missed_starts(now)
+        minute = now.replace(second=0, microsecond=0)
+        if minute != self.last_missed_check:
+            self.mark_missed_starts(now)
+            self.last_missed_check = minute
 
         for action, schedule_id, day in self.get_due_actions(now):
-            schedule = repository.get_schedule(schedule_id)
-            if schedule is None:
-                continue
-            try:
-                start_at, _ = get_window_utc(schedule, day)
-            except ValueError:
-                continue
-
-            if action == "start":
-                run_id = repository.claim_cleaning_start(schedule_id, day, start_at)
-                status, height = "raising", schedule["cleaning_height_mm"]
+            deadline = None
+            if action == "return":
+                claimed = repository.claim_cleaning_return(schedule_id, day, now)
+                if claimed is None:
+                    continue
+                run_id, desk_ids, height = claimed
+                status, reason = "returning", "Scheduled cleaning: return desks"
             else:
-                run_id = repository.claim_cleaning_return(schedule_id, day)
-                status, height = "returning", schedule["return_height_mm"]
-            if run_id is None:
-                continue  # Already claimed, disabled, or unsafe return.
+                schedule = repository.get_schedule(schedule_id)
+                if schedule is None:
+                    continue
+                try:
+                    start_at, end_at = get_window_utc(schedule, day)
+                except ValueError:
+                    continue
+                standup = schedule.get("kind") == "standup"
+                latest = end_at if standup else start_at + ONE_MINUTE
+                if not start_at <= now < latest:
+                    continue
+                run_id = repository.claim_cleaning_start(schedule_id, day, start_at, schedule)
+                if run_id is None:
+                    continue
+                status, height, desk_ids = "raising", schedule["cleaning_height_mm"], schedule["desk_ids"]
+                reason = "Scheduled stand-up" if standup else "Scheduled cleaning: raise desks"
+                deadline = end_at
 
             try:
-                # S5-1 is the ONLY component allowed to request desk movements.
-                reason = "Scheduled cleaning: raise desks" if action == "start" else "Scheduled cleaning: return desks"
-                operation = group_service.create(schedule["desk_ids"], height, reason=reason, automatic=True)
+                operation = group_service.create(desk_ids, height, reason=reason, dispatch_before=deadline)
             except GroupOperationError:
                 # S5-1.create fails before a movement can be dispatched. After a refused raise
                 # nothing has moved. After a refused return the desks are still raised, so a

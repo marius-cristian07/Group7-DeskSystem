@@ -27,11 +27,11 @@ def get_window_utc(schedule, occurrence_date):
     zone = ZoneInfo(schedule["timezone"])
     start_time, end_time = schedule["start_time"], schedule["end_time"]
 
+    start = datetime.combine(occurrence_date, start_time, tzinfo=zone)
     end_date = occurrence_date
     if end_time < start_time:
         end_date += timedelta(days=1)
 
-    start = datetime.combine(occurrence_date, start_time, tzinfo=zone)
     end = datetime.combine(end_date, end_time, tzinfo=zone)
     start_utc = start.astimezone(timezone.utc)
     end_utc = end.astimezone(timezone.utc)

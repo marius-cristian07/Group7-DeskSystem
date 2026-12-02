@@ -22,17 +22,15 @@ from DeskSystemPROJECT.UI.cli import main
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
         # Replace external calls and waiting so each test controls the whole workflow.
-        self.api, self.readings, self.commands, self.sleep = Mock(), Mock(), Mock(), Mock()
+        self.api, self.readings, self.sleep = Mock(), Mock(), Mock()
         self.connect = Mock()
         self.record = sample_desk()
         self.api.get_desk.return_value = self.record
         self.api.get_desk_ids.return_value = [self.record["desk_id"]]
         self.api.set_desk_height.return_value = {"position_mm": 1320}
         self.readings.save_desk.return_value = 7
-        self.commands.desk_exists.return_value = True
-        self.commands.save_command.return_value = 8
         self.workflow = DeskWorkflow(
-            "http://127.0.0.1:8000", "key", self.api, self.readings, self.commands,
+            "http://127.0.0.1:8000", "key", self.api, self.readings,
             self.sleep, connect=self.connect,
         )
 
@@ -43,7 +41,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result[0].record, self.record)
         self.assertEqual(result[1].error, "offline")
         self.assertEqual(self.readings.mock_calls, [])
-        self.assertEqual(self.commands.mock_calls, [])
         self.connect.assert_not_called()
 
     def test_sync_continues_after_a_failed_desk(self):
@@ -53,11 +50,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((report.saved, report.failed), (1, 1))
         self.readings.save_desk.assert_called_once_with(self.record)
 
-    def test_accepted_move_records_requested_height_then_reads(self):
+    def test_accepted_move_reads_back_adjusted_height(self):
         result = self.workflow.request_height("desk-1", 1200, wait_s=2)
         self.assertTrue(result.succeeded)
         self.assertEqual(result.accepted_mm, 1320)
-        self.commands.save_command.assert_called_once_with("desk-1", 1200, "accepted")
         self.sleep.assert_called_once_with(2)
         self.readings.save_desk.assert_called_once_with(self.record)
 
@@ -88,11 +84,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(result.succeeded)
         self.readings.save_desk.assert_called_once_with(followup)
 
-    def test_failed_move_is_recorded_without_followup(self):
+    def test_failed_move_has_no_followup(self):
         self.api.set_desk_height.side_effect = DeskAPIError("rejected", status_code=400)
         result = self.workflow.request_height("desk-1", 900)
         self.assertFalse(result.succeeded)
-        self.commands.save_command.assert_called_once_with("desk-1", 900, "failed")
         self.readings.save_desk.assert_not_called()
 
     def test_unavailable_database_prevents_movement(self):
@@ -100,24 +95,12 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "Nothing was sent"):
             self.workflow.request_height("desk-1", 900)
         self.api.set_desk_height.assert_not_called()
-        self.commands.save_command.assert_not_called()
 
-    def test_new_desk_identity_is_saved_before_movement(self):
-        self.commands.desk_exists.return_value = False
-        # Collect calls from both mocks to check that identity is saved before moving.
-        calls = Mock()
-        calls.attach_mock(self.commands.save_desk_identity, "identity")
-        calls.attach_mock(self.api.set_desk_height, "move")
-        self.workflow.request_height("desk-1", 900)
-        self.assertEqual([call[0] for call in calls.mock_calls], ["identity", "move"])
-
-    def test_recording_failure_does_not_hide_accepted_movement(self):
-        self.commands.save_command.side_effect = DatabaseError("write failed")
-        result = self.workflow.request_height("desk-1", 900)
-        self.assertEqual(result.status, "accepted")
-        self.assertEqual(result.record_error, "write failed")
-        self.assertFalse(result.succeeded)
-        self.readings.save_desk.assert_called_once()
+    def test_desk_already_moving_cannot_be_retargeted(self):
+        self.record["state"]["speed_mms"] = 32
+        with self.assertRaisesRegex(WorkflowError, "already moving"):
+            self.workflow.request_height("desk-1", 900)
+        self.api.set_desk_height.assert_not_called()
 
     def test_cli_with_no_command_only_prints_help(self):
         factory = Mock()

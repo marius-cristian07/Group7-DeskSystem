@@ -82,7 +82,7 @@ export default function DeskDetails({ deskId, desk, lastUpdated, onClose }) {
             {hasError(desk) ? <p>Movement unavailable while the desk reports a problem.</p> : <HeightControl key={deskId} desk={desk} />}
 
             <h3>Recent errors</h3>
-            {desk.last_errors.length === 0 ? (
+            {(desk.last_errors || []).length === 0 ? (
               <p>No recent errors reported.</p>
             ) : (
               <table>

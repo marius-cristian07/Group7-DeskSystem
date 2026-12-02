@@ -19,7 +19,7 @@ def get_database_connection():
     if not database_url:
         raise DatabaseError("DATABASE_URL is not set. Add it before saving desk data.")
     try:
-        return psycopg2.connect(database_url)
+        return psycopg2.connect(database_url, connect_timeout=3)
     except psycopg2.Error as error:
         raise DatabaseError(f"Failed to connect to PostgreSQL: {error}") from None
 

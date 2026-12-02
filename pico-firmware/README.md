@@ -1,86 +1,26 @@
-# Pico W movement warning and connection indicator
+# One Pico W over USB
 
-The connected Pico covers one shared warning area. Its red LED (GP7) and
-active-high buzzer input (GP20) pulse together every 250 ms. Connect the
-carrier board button on GP10. The current configuration expects high when pressed
-and low when released; verify this on the board before relying on cancellation.
-A rising edge latches cancellation
-even when the button is released during a quiet part of the blink cycle.
+Connect the carrier board's red LED on GP7, active buzzer on GP20, and active-high button on GP10. The Pico W uses USB for all alerts. Build the `pico-firmware` folder for the `pico_w` board with the Pico SDK or the VS Code Raspberry Pi Pico extension. Hold BOOTSEL while connecting the board and copy `build/pico-firmware.uf2` to the RPI-RP2 drive. Let the board restart and close any application using its serial port.
 
-## Run a movement test
-
-Flash the firmware as described below. Close any serial monitor using the Pico.
-From the repository root, run:
+The launcher detects a single Pico W USB serial device and reconnects when it appears. Start the application with `python run.py` from the repository root. To select a port explicitly in PowerShell, use the following commands.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:DESK_PICO_PORT = "COM6"
-$env:GROUP_WARNING_REQUIRED_CHANNELS = "pico"
-.\.venv\Scripts\python.exe run.py --stable-simulator
+.\.venv\Scripts\python.exe -m serial.tools.list_ports -v
+$env:DESK_PICO_PORT = "COM6"  # Replace with the board's port.
+python run.py
 ```
 
-Use the board's actual USB serial port and the project's configured PostgreSQL
-database. Open http://127.0.0.1:5173 and request a group height change. Press
-the physical button during the warning. The dashboard should show cancellation
-and the simulator should stay at its original height. Repeat the request and
-let the default 10 seconds expire. The simulator should reach the target.
-The same procedure runs for both directions of scheduled cleaning movements.
-The scheduler has its own opt-in setting, `CLEANING_SCHEDULER_ENABLED=1`.
+| Event | Board signal | Button |
+| --- | --- | --- |
+| The active user is due a sitting reminder | Red LED alternates every 750 ms, with a single short chirp | Short press acknowledges. Holding for one second snoozes for ten minutes. |
+| An admin group or cleaning movement is pending | Red LED and buzzer pulse together every 250 ms | Any press cancels the entire pending movement. |
 
-The backend owns the USB port and sends a separate operation ID for every
-warning. The first board acknowledgement starts the countdown once the other
-configured channels are ready. At the deadline the backend requests a final
-button check. A lost link, reset, or missing reply prevents release. One board
-handles one warning at a time. Other operations wait within their existing
-acknowledgement timeout. Choose `pico,dashboard` to require a visible dashboard
-as well. The warning uses USB even when Wi-Fi is unavailable.
+A movement warning takes priority over a sitting reminder. During the prototype the one board represents the active user's desk for reminders and the demonstration room for admin movement warnings. Position it within hearing and sight of the people in that room. The dashboard shows whether a board replies. A missing, disconnected or silent Pico cannot release an automatic movement.
 
-## Wi-Fi connection indicator
+## Physical acceptance checks
 
-The Pico W periodically requests `GET /api/health` from the FastAPI backend.
-The green LED stays on after a successful HTTP 200 response and blinks until the
-first successful check or after a failed check. The endpoint checks whether the
-backend is reachable.
-
-## Configure the firmware
-
-Run these commands in PowerShell from the repository root. If
-`pico-firmware\wifi_credentials.h` already exists, edit that file directly.
-
-```powershell
-Copy-Item .\pico-firmware\wifi_credentials.example.h .\pico-firmware\wifi_credentials.h
-ipconfig
-```
-
-Enter your 2.4 GHz Wi-Fi name and password in `wifi_credentials.h`. Set
-`BACKEND_IP` to the IPv4 address of the computer running FastAPI. Use the address
-of its Wi-Fi adapter and enter it without a protocol, port, or path. Git ignores
-the filled-in file.
-
-## Start the backend
-
-From the repository root, run the following in PowerShell. Skip the first
-command if `.venv` already exists.
-
-```powershell
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn DeskSystemPROJECT.server:app --host 0.0.0.0 --port 8085
-```
-
-Keep the terminal open. Visit `http://<BACKEND_IP>:8085/api/health` using the
-address you configured. The expected response is `{"status":"ok"}`.
-
-## Build and flash
-
-Open `pico-firmware` in VS Code with the Raspberry Pi Pico extension and build
-for **Pico W**. Hold BOOTSEL while plugging the Pico into USB, then copy
-`build/pico-firmware.uf2` to the `RPI-RP2` drive. The Pico restarts automatically.
-
-## Test the indicator
-
-1. With the backend running, wait for the green LED to stay on.
-2. Stop the backend with Ctrl+C. Wait for the next request to fail and check
-   that the LED starts blinking. A request timeout can delay the change.
-3. Restart the backend on port 8085. Check that the LED stays on again without
-   restarting the Pico.
+1. Confirm connection in the dashboard and verify that the LED, sound and button match the table.
+2. Trigger a user reminder on the claimed desk. Check acknowledgement and snooze in separate sitting intervals. Switch to the admin account and verify that reminders cease.
+3. While a reminder is active, start a group movement and press the button during the fast warning. Verify every target desk stays at its original height. Repeat and allow the warning to finish before checking movement.
+4. Disconnect USB before a warning and again during a countdown. Confirm the group stays still. Reconnect and verify that a fresh request works.
+5. Exercise both cleaning legs independently, including cancellation before the return. The button vetoes a pending command and cannot physically stop a desk after dispatch.

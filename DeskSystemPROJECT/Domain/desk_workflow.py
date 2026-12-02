@@ -1,17 +1,19 @@
-# Coordinates the CLI's three actions: show reads desks, sync saves snapshots,
-# and move requests a height, records the outcome, then takes a follow-up reading.
-# API and SQL details live in Data; this file returns result objects for UI/cli.py to print.
+"""Read desk telemetry and request one explicit movement after checking its live state."""
 
 import re
 import time
 from dataclasses import dataclass
 from typing import List, Optional
 
-from ..Data import desk_api_client, desk_command_repository, desk_repository
+from ..Data import desk_api_client, desk_repository
 from ..Data.desk_api_client import DeskAPIError
-from ..Data.desk_command_repository import STATUS_ACCEPTED, STATUS_FAILED, STATUS_UNKNOWN
 from ..Data.database import DatabaseError, get_database_connection
 from .desk_faults import classify_faults, movement_outcome
+
+
+STATUS_ACCEPTED = "accepted"
+STATUS_FAILED = "failed"
+STATUS_UNKNOWN = "unknown"
 
 
 class WorkflowError(Exception):
@@ -88,8 +90,6 @@ class MoveResult:
     status: str                          # "accepted", "failed" (rejected), or "unknown"
     accepted_mm: Optional[int] = None    # target the desk confirmed (may differ)
     error: Optional[str] = None          # why the API request failed
-    command_id: Optional[int] = None     # row in desk_commands
-    record_error: Optional[str] = None   # set if the row could not be saved
     reading: Optional[DeskReading] = None
     reading_error: Optional[str] = None  # set if the follow-up reading failed
     outcome: str = "unknown"
@@ -100,10 +100,9 @@ class MoveResult:
 
     @property
     def succeeded(self):
-        """True only if accepted, recorded, and the new reading was saved."""
+        """True when the accepted movement has a usable follow-up reading."""
         return (
             self.status == STATUS_ACCEPTED
-            and self.command_id is not None
             and self.reading is not None
             and self.outcome in ("moving", "reached")
         )
@@ -144,7 +143,6 @@ class DeskWorkflow:
         api_key,
         api=desk_api_client,
         readings=desk_repository,
-        commands=desk_command_repository,
         sleep=time.sleep,
         connect=get_database_connection,
     ):
@@ -153,7 +151,6 @@ class DeskWorkflow:
         # Keep API and storage calls replaceable so tests need no running services.
         self.api = api
         self.readings = readings
-        self.commands = commands
         self.sleep = sleep
         self.connect = connect
 
@@ -216,7 +213,7 @@ class DeskWorkflow:
             return SyncItem(desk_id, error=f"cannot save reading: {_text(error)}")
         return SyncItem(desk_id, reading=_make_reading(record, reading_id))
 
-    # Move: validate first, then send, record, and read back the desk.
+    # Move: validate first, send once, then read the current position.
 
     def request_height(self, desk_id, target_mm, wait_s=0):
         """
@@ -250,15 +247,6 @@ class DeskWorkflow:
             result.outcome = "rejected" if result.status == STATUS_FAILED else "unknown"
             result.error = _text(error)
 
-        # 2. Record it, whatever the outcome.
-        try:
-            result.command_id = self.commands.save_command(
-                desk_id, target_mm, result.status
-            )
-        except DatabaseError as error:
-            result.record_error = _text(error)
-
-        # 3. If the desk accepted it, read the desk again and save the reading.
         if result.status == STATUS_ACCEPTED:
             if wait_s > 0:
                 self.sleep(wait_s)
@@ -270,17 +258,12 @@ class DeskWorkflow:
         validate_movement(desk_id, target_mm)
         self._check_config()
         self._check_database()
-        self._ensure_desk_is_stored(desk_id)
+        self._check_desk_ready(desk_id)
         return desk_id
 
-    def _ensure_desk_is_stored(self, desk_id):
-        """
-        Verify the desk is available and ensure its identity is stored first.
-        desk_commands references desk(desk_id); save missing identities without
-        adding a reading. Any failure here prevents sending a movement request.
-        """
+    def _check_desk_ready(self, desk_id):
+        """Check fresh physical state immediately before sending."""
         try:
-            # Check current availability even when the identity is already stored.
             record = self.api.get_desk(self.base_url, self.api_key, desk_id)
             health = classify_faults(record["state"])
             if health.blocks_movement:
@@ -291,9 +274,8 @@ class DeskWorkflow:
                     f"Desk {desk_id} is {health.classification}: {', '.join(health.faults)}",
                     reason=reason,
                 )
-            if self.commands.desk_exists(desk_id):
-                return
-            self.commands.save_desk_identity(record)
+            if record["state"]["speed_mms"] != 0:
+                raise WorkflowError(f"Desk {desk_id} is already moving", reason="desk_busy")
         except DeskAPIError as error:
             raise WorkflowError(
                 f"Desk {desk_id} could not be fetched from the API ({_text(error)})",

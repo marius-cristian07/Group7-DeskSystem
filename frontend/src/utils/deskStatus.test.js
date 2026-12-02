@@ -58,10 +58,17 @@ test('summarize counts each state and the total', () => {
     desk({ speed_mms: -32 }),
     desk({ status: 'Collision' }),
   ];
-  assert.deepEqual(summarize(desks), { total: 4, moving: 2, error: 1, idle: 1 });
-  assert.deepEqual(summarize([]), { total: 0, moving: 0, error: 0, idle: 0 });
+  assert.deepEqual(summarize(desks), { total: 4, moving: 2, error: 1, idle: 1, offline: 0 });
+  assert.deepEqual(summarize([]), { total: 0, moving: 0, error: 0, idle: 0, offline: 0 });
 });
 
 test('a reported overload blocks a desk even when its status text is Normal', () => {
   assert.equal(getDeskState(desk({ health: 'faulty', fault_codes: ['overload_up'] })), DESK_STATE.ERROR);
+});
+
+test('an offline snapshot stays explicitly unavailable with a formerly healthy reading', () => {
+  const snapshot = desk({ online: false, position_mm: 1000 });
+  assert.equal(getDeskState(snapshot), DESK_STATE.OFFLINE);
+  assert.equal(hasError(snapshot), true);
+  assert.equal(summarize([snapshot]).offline, 1);
 });

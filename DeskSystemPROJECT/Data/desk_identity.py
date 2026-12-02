@@ -1,8 +1,6 @@
-# Keep one desk identity row containing its ID, name, and manufacturer.
-# Both repositories use this helper because readings and commands reference that row.
-# The caller supplies the cursor, so this update belongs to the caller's transaction.
+"""Read and update the enrolled desk identity."""
 
-"""The desk row used by both readings and movement commands."""
+from .database import transaction
 
 
 def upsert_desk(cursor, desk_record):
@@ -18,3 +16,9 @@ def upsert_desk(cursor, desk_record):
         """,
         (desk_record["desk_id"], config["name"], config["manufacturer"]),
     )
+
+
+def desk_exists(desk_id):
+    with transaction() as cursor:
+        cursor.execute("SELECT 1 FROM desk WHERE desk_id = %s", (desk_id,))
+        return cursor.fetchone() is not None

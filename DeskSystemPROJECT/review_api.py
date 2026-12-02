@@ -8,10 +8,11 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .accounts import admin
 from .Data.database import DatabaseError
 from .Data.review_repository import ReviewError
 from .Domain.desk_workflow import DeskWorkflow
-from .Domain.review_workflow import DECISIONS, MAX_EXPLANATION, MAX_NAME, MIN_EXPLANATION, ReviewWorkflow
+from .Domain.review_workflow import DECISIONS, MAX_EXPLANATION, MIN_EXPLANATION, ReviewWorkflow
 from .config import get_simulator_config
 
 router = APIRouter(tags=["review and resolution"])
@@ -54,11 +55,6 @@ class ResolutionRequest(BaseModel):
         min_length=MIN_EXPLANATION, max_length=MAX_EXPLANATION,
         description="Why this is safe to mark as reviewed. Required, recorded with the time.",
     )
-    resolved_by: Optional[str] = Field(
-        default=None, max_length=MAX_NAME,
-        description="Who reviewed it. Optional: the system has no logins yet.",
-    )
-
     @field_validator("explanation")
     @classmethod
     def _not_blank(cls, value):
@@ -71,7 +67,6 @@ class AcknowledgementRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     note: Optional[str] = Field(default=None, max_length=MAX_EXPLANATION)
-    acknowledged_by: Optional[str] = Field(default=None, max_length=MAX_NAME)
 
 
 class ResolvedItems(BaseModel):
@@ -166,13 +161,14 @@ def resolve_cleaning_run(
     run_id: int,
     request: ResolutionRequest,
     workflow: ReviewWorkflow = Depends(get_review_workflow),
+    reviewer=Depends(admin),
 ):
     """Mark a run that needs review as resolved, with the operations and incidents it caused.
 
     Needs a decision, an explanation and fresh readings showing every involved desk reachable,
     healthy and standing still. Sends no movement command. The run is not repeated afterwards:
     only future occurrences run."""
-    return _call(workflow.resolve_run, run_id, request.decision, request.explanation, request.resolved_by)
+    return _call(workflow.resolve_run, run_id, request.decision, request.explanation, reviewer["username"])
 
 
 @router.post("/api/group-operations/{operation_id}/resolve", response_model=ResolutionResponse)
@@ -180,10 +176,11 @@ def resolve_group_operation(
     operation_id: str,
     request: ResolutionRequest,
     workflow: ReviewWorkflow = Depends(get_review_workflow),
+    reviewer=Depends(admin),
 ):
     """Mark a failed or interrupted group operation as reviewed. Sends no movement command."""
     return _call(workflow.resolve_operation, operation_id, request.decision, request.explanation,
-                 request.resolved_by)
+                 reviewer["username"])
 
 
 @router.post("/api/desk-incidents/{incident_id}/resolve", response_model=ResolutionResponse)
@@ -191,10 +188,11 @@ def resolve_desk_incident(
     incident_id: int,
     request: ResolutionRequest,
     workflow: ReviewWorkflow = Depends(get_review_workflow),
+    reviewer=Depends(admin),
 ):
     """Mark a cleared desk incident as reviewed. An incident that is still active cannot be resolved."""
     return _call(workflow.resolve_incident, incident_id, request.decision, request.explanation,
-                 request.resolved_by)
+                 reviewer["username"])
 
 
 # ---------- acknowledging ----------
@@ -204,12 +202,13 @@ def acknowledge_desk_incident(
     incident_id: int,
     request: AcknowledgementRequest,
     workflow: ReviewWorkflow = Depends(get_review_workflow),
+    reviewer=Depends(admin),
 ):
     """Record that someone has seen the fault.
 
     This is not a resolution: the incident stays unresolved and keeps blocking automatic
     starts. It does not clear the fault, change any desk, or remove history."""
-    return _call(workflow.acknowledge_incident, incident_id, request.note, request.acknowledged_by)
+    return _call(workflow.acknowledge_incident, incident_id, request.note, reviewer["username"])
 
 
 # ---------- reading ----------

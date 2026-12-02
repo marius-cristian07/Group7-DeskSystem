@@ -17,10 +17,8 @@ class HeightResponse(BaseModel):
     desk_id: str
     requested_position_mm: int
     accepted_position_mm: int | None
-    command_id: int | None
     status: Literal["accepted", "failed", "unknown"]
     error: str | None
-    recording_error: str | None
     follow_up_error: str | None
     reading_id: int | None
     movement_outcome: str = "unknown"
@@ -46,10 +44,8 @@ class HeightResponse(BaseModel):
             desk_id=result.desk_id,
             requested_position_mm=result.requested_mm,
             accepted_position_mm=result.accepted_mm,
-            command_id=result.command_id,
             status=result.status,
             error=error,
-            recording_error="Could not record the movement request." if result.record_error else None,
             follow_up_error="Could not retrieve or save the follow-up reading." if result.reading_error else None,
             reading_id=result.reading.reading_id if result.reading else None,
             movement_outcome=result.outcome,

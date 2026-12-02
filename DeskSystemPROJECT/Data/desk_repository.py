@@ -14,16 +14,30 @@ def save_desk(desk_record):
         upsert_desk(cursor, desk_record)
         state = desk_record["state"]
         usage = desk_record["usage"]
-        # Parameters follow the column order below and are passed separately from SQL.
+        errors = desk_record.get("lastErrors", [])
+        seconds = [e["time_s"] for e in errors]
+        codes = [e["errorCode"] for e in errors]
+        if errors:
+            cursor.execute(
+                """INSERT INTO desk_error_events (desk_id, time_s, error_code)
+                   SELECT DISTINCT %s, time_s, code FROM unnest(%s::integer[], %s::integer[]) AS e(time_s, code)
+                   ON CONFLICT (desk_id, time_s, error_code) DO NOTHING""",
+                (desk_record["desk_id"], seconds, codes),
+            )
         cursor.execute(
             """
             INSERT INTO desk_readings (
                 desk_id, position_mm, speed_mms, status,
                 activations_counter, sit_stand_counter, is_position_lost,
                 is_overload_protection_up, is_overload_protection_down,
-                is_anti_collision
+                is_anti_collision, error_event_ids
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, ARRAY(
+                SELECT e.event_id
+                FROM unnest(%s::integer[], %s::integer[]) WITH ORDINALITY AS slot(time_s, code, num)
+                JOIN desk_error_events e ON e.desk_id=%s AND e.time_s=slot.time_s AND e.error_code=slot.code
+                ORDER BY slot.num
+            ))
             RETURNING reading_id;
             """,
             (
@@ -31,21 +45,11 @@ def save_desk(desk_record):
                 state["status"], usage["activationsCounter"], usage["sitStandCounter"],
                 state["isPositionLost"], state["isOverloadProtectionUp"],
                 state["isOverloadProtectionDown"], state["isAntiCollision"],
+                seconds, codes, desk_record["desk_id"],
             ),
         )
         # RETURNING gives us the ID needed to link this snapshot to its errors.
         reading_id = cursor.fetchone()[0]
 
-        # Keep error order and attach every error to this particular reading.
-        for index, error in enumerate(desk_record.get("lastErrors", [])):
-            cursor.execute(
-                """
-                INSERT INTO desk_errors (reading_id, error_index, time_s, error_code)
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (reading_id, error_index) DO NOTHING;
-                """,
-                (reading_id, index, error["time_s"], error["errorCode"]),
-            )
-        # S6-2: update incidents from the current desk state.
         observe_reading(cursor, desk_record["desk_id"], state, reading_id)
     return reading_id

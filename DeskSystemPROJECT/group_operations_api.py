@@ -41,12 +41,6 @@ class GroupOperationRequest(BaseModel):
     target_position_mm: StrictInt
 
 
-class AcknowledgementRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    channel: str = Field(description="HTTP warning channel, for example dashboard. The Pico confirms over USB.")
-
-
 class AcknowledgementResponse(BaseModel):
     channel: str
     acknowledged_at: datetime
@@ -59,7 +53,6 @@ class DeskResultResponse(BaseModel):
     detail: str
     # What the movement workflow recorded for the command, once one was attempted.
     command_status: Optional[str] = None   # accepted, failed or unknown
-    command_id: Optional[int] = None
     accepted_position_mm: Optional[int] = None
     last_position_mm: Optional[int] = None
     last_status: Optional[str] = None
@@ -104,7 +97,6 @@ class GroupOperationResponse(BaseModel):
                 result=desk.result,
                 detail=desk.detail,
                 command_status=move.status if move else None,
-                command_id=move.command_id if move else None,
                 accepted_position_mm=move.accepted_mm if move else None,
                 last_position_mm=desk.last_position_mm,
                 last_status=desk.last_status,
@@ -208,18 +200,6 @@ def get_group_operation_history(
 @router.get("/{operation_id}", response_model=GroupOperationResponse)
 def get_group_operation(operation_id: str, service: GroupOperationService = Depends(get_group_service)):
     return GroupOperationResponse.from_view(_call(service.get, operation_id))
-
-
-@router.post("/{operation_id}/acknowledge", response_model=GroupOperationResponse)
-def acknowledge_group_warning(
-    operation_id: str,
-    request: AcknowledgementRequest,
-    service: GroupOperationService = Depends(get_group_service),
-):
-    """A warning channel confirms its warning is showing. Repeat it while the warning lasts."""
-    if request.channel == "pico":
-        raise HTTPException(409, "The Pico acknowledges through the connected warning board.")
-    return GroupOperationResponse.from_view(_call(service.acknowledge, operation_id, request.channel))
 
 
 @router.post("/{operation_id}/cancel", response_model=GroupOperationResponse)

@@ -23,7 +23,7 @@ from DeskSystemPROJECT.group_operations_api import get_group_service, router
 from DeskSystemPROJECT.Tests.fixtures import sample_desk
 
 SETTINGS = GroupOperationSettings(
-    countdown_s=10, ack_timeout_s=15, stale_s=15, required_channels=("dashboard",),
+    countdown_s=10, ack_timeout_s=15, stale_s=15,
     monitor_timeout_s=5, monitor_poll_s=1,
 )
 
@@ -74,14 +74,14 @@ def at_target_record(desk_id, position=1000):
     return record
 
 
-def make_workflow(log, command_id=7):
+def make_workflow(log):
     workflow = Mock()
     workflow.api.get_desk.side_effect = lambda _url, _key, desk_id: at_target_record(desk_id)
 
     def request_height(desk_id, target_mm):
         log.append(("send", desk_id))
         return MoveResult(desk_id, target_mm, "accepted", accepted_mm=target_mm,
-                          command_id=command_id, outcome="moving")
+                          outcome="moving")
     workflow.request_height.side_effect = request_height
     return workflow
 
@@ -109,9 +109,9 @@ def make_service(store, workflow, clock=None, wall=1_800_000_000, recover=True):
 def run_to_dispatch(service, clock, spawn, desks=("desk-a", "desk-b")):
     """Create, acknowledge and pass the countdown, then run the dispatch worker inline."""
     operation = service.create(list(desks), 1000)
-    service.acknowledge(operation.operation_id, "dashboard")
+    service.acknowledge(operation.operation_id, "pico")
     clock.now = 10
-    service.tick()
+    service.finish_pico_warning(operation.operation_id)
     function, *args = spawn.call_args.args
     function(*args)
     return operation.operation_id
@@ -131,7 +131,7 @@ class PersistenceWithMemoryStoreTests(unittest.TestCase):
         self.assertEqual(saved["review_state"], "not_required")
         self.assertIsNotNone(saved["dispatched_at"])
         self.assertEqual([d["result"] for d in desks], ["reached", "reached"])
-        self.assertEqual({d["command_id"] for d in desks}, {7})
+        self.assertTrue(all("command_id" not in desk for desk in desks))
         self.assertTrue(all(d["dispatch_intent_at"] is not None for d in desks))
         self.assertEqual({d["last_position_mm"] for d in desks}, {1000})
 
@@ -165,8 +165,8 @@ class PersistenceWithMemoryStoreTests(unittest.TestCase):
         restarted, _, _ = make_service(self.store, make_workflow([]))
         after = restarted.get(operation_id)
         self.assertEqual(after.state, before.state)
-        self.assertEqual([(d.desk_id, d.result, d.move.command_id) for d in after.desks],
-                         [(d.desk_id, d.result, d.move.command_id) for d in before.desks])
+        self.assertEqual([(d.desk_id, d.result, d.move.status) for d in after.desks],
+                         [(d.desk_id, d.result, d.move.status) for d in before.desks])
         self.assertFalse(after.cancellable)
 
         app = FastAPI()
@@ -232,18 +232,11 @@ def db(postgres_test_db, query_test_db):
     return query_test_db
 
 
-def _saved_command(desk_id):
-    from DeskSystemPROJECT.Data import desk_command_repository
-    desk_command_repository.save_desk_identity(at_target_record(desk_id))
-    return desk_command_repository.save_command(desk_id, 1000, "accepted")
-
-
 def test_postgres_operation_survives_restart_and_paginates(db):
     from DeskSystemPROJECT.Data import group_operation_repository as store
 
-    command_id = _saved_command("desk-a")
     log = []
-    service, clock, spawn = make_service(store, make_workflow(log, command_id))
+    service, clock, spawn = make_service(store, make_workflow(log))
     first = run_to_dispatch(service, clock, spawn, desks=("desk-a",))
     cancelled = service.create(["desk-a"], 900)
     service.cancel(cancelled.operation_id)
@@ -252,7 +245,7 @@ def test_postgres_operation_survives_restart_and_paginates(db):
     view = restarted.get(first)
     assert view.state == COMPLETED
     assert view.desks[0].result == "reached"
-    assert view.desks[0].move.command_id == command_id
+    assert view.desks[0].move.status == "accepted"
     assert view.desks[0].dispatch_intent_at is not None
     assert restarted.get(cancelled.operation_id).desks[0].result == "cancelled"
     assert len(restarted.history(limit=1)) == 1
@@ -287,18 +280,17 @@ def test_postgres_startup_recovery_marks_interrupted_without_resending(db):
     from DeskSystemPROJECT.Data import group_operation_repository as store
     from DeskSystemPROJECT.Data import desk_repository
 
-    command_id = _saved_command("desk-a")
     now = datetime.now(timezone.utc)
     store.save_operation(
         {"operation_id": "op-1", "reason": "test", "target_position_mm": 1000, "state": "monitoring",
          "required_channels": ["dashboard"], "created_at": now, "dispatched_at": now, "finished_at": None,
          "blocked_code": None, "blocked_message": None, "review_state": "not_required"},
-        [{"desk_id": desk_id, "result": result, "detail": "x", "command_id": cid,
-          "command_status": "accepted" if cid else None, "accepted_position_mm": None,
+        [{"desk_id": desk_id, "result": result, "detail": "x",
+          "command_status": "accepted" if result in ("moving", "reached") else None, "accepted_position_mm": None,
           "last_position_mm": None, "last_speed_mms": None, "last_status": None,
           "last_observed_at": None, "fault_codes": [], "at_target": None}
-         for desk_id, result, cid in (("desk-a", "reached", command_id), ("desk-b", "moving", None),
-                                      ("desk-c", "pending", None), ("desk-d", "pending", None))],
+         for desk_id, result in (("desk-a", "reached"), ("desk-b", "moving"),
+                                 ("desk-c", "pending"), ("desk-d", "pending"))],
     )
     store.record_dispatch_intent("op-1", "desk-c")  # sent? unknown: the crash came first
 

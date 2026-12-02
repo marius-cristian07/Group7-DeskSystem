@@ -9,6 +9,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from DeskSystemPROJECT.Data.database import DatabaseError
+from DeskSystemPROJECT.accounts import current_account
 from DeskSystemPROJECT.server import app
 
 
@@ -20,6 +21,7 @@ class HistoryAPITests(unittest.TestCase):
             patch.dict(os.environ, {"DATABASE_URL": ""})
         )
 
+        self.enterContext(patch.dict(app.dependency_overrides, {current_account: lambda: {"role": "admin", "username": "test", "desk_id": None}}))
         self.client = self.enterContext(TestClient(app))
         self.desk_id = "test-desk"
 
@@ -34,13 +36,6 @@ class HistoryAPITests(unittest.TestCase):
         self.readings = self.enterContext(
             patch(
                 "DeskSystemPROJECT.server.get_desk_readings",
-                return_value=[],
-            )
-        )
-
-        self.commands = self.enterContext(
-            patch(
-                "DeskSystemPROJECT.server.get_desk_commands",
                 return_value=[],
             )
         )
@@ -89,31 +84,12 @@ class HistoryAPITests(unittest.TestCase):
             93,
         )
 
-    def test_commands_returns_saved_commands(self):
-        self.commands.return_value = [
-            {
-                "command_id": 1,
-                "desk_id": self.desk_id,
-                "requested_at": "2026-10-27T10:07:36+01:00",
-                "target_position_mm": 1200,
-                "status": "pending",
-            }
-        ]
-
-        response = self.client.get(
-            f"/api/desks/{self.desk_id}/commands"
-        )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.json()["commands"][0]["target_position_mm"],
-            1200,
-        )
+    def test_command_history_endpoint_is_retired(self):
+        self.assertEqual(self.client.get(f"/api/desks/{self.desk_id}/commands").status_code, 404)
 
     def test_empty_history_returns_200(self):
         for endpoint, field in (
             ("history", "readings"),
-            ("commands", "commands"),
         ):
             with self.subTest(endpoint=endpoint):
                 response = self.client.get(
@@ -126,7 +102,7 @@ class HistoryAPITests(unittest.TestCase):
     def test_unknown_desk_returns_404(self):
         self.desk_exists.return_value = False
 
-        for endpoint in ("history", "commands"):
+        for endpoint in ("history",):
             with self.subTest(endpoint=endpoint):
                 response = self.client.get(
                     f"/api/desks/{self.desk_id}/{endpoint}"
@@ -135,7 +111,6 @@ class HistoryAPITests(unittest.TestCase):
                 self.assertEqual(response.status_code, 404)
 
         self.readings.assert_not_called()
-        self.commands.assert_not_called()
 
     def test_invalid_parameters_return_422(self):
         invalid_parameters = [
@@ -149,7 +124,7 @@ class HistoryAPITests(unittest.TestCase):
             },
         ]
 
-        for endpoint in ("history", "commands"):
+        for endpoint in ("history",):
             for params in invalid_parameters:
                 with self.subTest(
                     endpoint=endpoint,
@@ -171,7 +146,6 @@ class HistoryAPITests(unittest.TestCase):
 
         for endpoint, repository in (
             ("history", self.readings),
-            ("commands", self.commands),
         ):
             with self.subTest(endpoint=endpoint):
                 repository.reset_mock()
@@ -201,7 +175,7 @@ class HistoryAPITests(unittest.TestCase):
 
         # Suppress expected traceback logging.
         with patch("DeskSystemPROJECT.server.logger"):
-            for endpoint in ("history", "commands"):
+            for endpoint in ("history",):
                 with self.subTest(endpoint=endpoint):
                     response = self.client.get(
                         f"/api/desks/{self.desk_id}/{endpoint}"
@@ -215,12 +189,12 @@ class HistoryAPITests(unittest.TestCase):
 
     def test_history_works_without_simulator(self):
         with patch(
-            "DeskSystemPROJECT.server.get_api_config",
+            "DeskSystemPROJECT.Data.desk_api_client.get_desk_ids",
             side_effect=AssertionError(
                 "History must not contact simulator"
             ),
         ):
-            for endpoint in ("history", "commands"):
+            for endpoint in ("history",):
                 with self.subTest(endpoint=endpoint):
                     response = self.client.get(
                         f"/api/desks/{self.desk_id}/{endpoint}"

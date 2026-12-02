@@ -53,10 +53,4 @@ target_include_directories(pico-firmware PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
 )
 
-# Add any user requested libraries
-target_link_libraries(pico-firmware
-        pico_cyw43_arch_lwip_threadsafe_background
-        pico_lwip_http
-        )
-
 pico_add_extra_outputs(pico-firmware)

@@ -7,7 +7,7 @@
 import os
 
 SIMULATOR_PORT = 8000
-BACKEND_PORT = 8080
+BACKEND_PORT = int(os.environ.get("DESK_BACKEND_PORT", "8080"))
 FRONTEND_PORT = 5173
 
 # The numeric loopback address avoids the slow localhost fallback on Windows.
