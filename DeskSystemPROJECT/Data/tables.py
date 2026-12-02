@@ -13,6 +13,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     false,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -30,6 +31,7 @@ ERROR_KIND_VALUES = (
     "status_fault",
     "offline",
 )
+ROLE_VALUES = ("user", "manager")
 
 
 def one_of(column: str, values: tuple[str, ...]) -> str:
@@ -91,8 +93,7 @@ desk_errors = Table(
     Column("first_seen_at", DateTime(timezone=True), nullable=False),
     Column("cleared_at", DateTime(timezone=True)),
     Column("acknowledged_at", DateTime(timezone=True)),
-    # The foreign key to users is added in stage 03, when that table exists.
-    Column("acknowledged_by", Integer),
+    Column("acknowledged_by", Integer, ForeignKey("users.user_id", name="fk_desk_errors_acknowledged_by")),
     CheckConstraint(one_of("kind", ERROR_KIND_VALUES), name="ck_desk_errors_kind"),
     Index(
         "uq_desk_errors_open_incident",
@@ -101,4 +102,34 @@ desk_errors = Table(
         unique=True,
         postgresql_where=text("cleared_at IS NULL AND kind <> 'error_code'"),
     ),
+)
+
+users = Table(
+    "users",
+    metadata,
+    Column("user_id", Integer, Identity(), primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("email", Text, nullable=False),
+    Column("password_hash", Text, nullable=False),
+    Column("role", Text, nullable=False),
+    Column("sit_height_mm", Integer, nullable=False, server_default="720"),
+    Column("stand_height_mm", Integer, nullable=False, server_default="1100"),
+    Column("sit_limit_min", Integer, nullable=False, server_default="45"),
+    CheckConstraint(one_of("role", ROLE_VALUES), name="ck_users_role"),
+    CheckConstraint("sit_height_mm BETWEEN 680 AND 1320", name="ck_users_sit_height"),
+    CheckConstraint("stand_height_mm BETWEEN 680 AND 1320", name="ck_users_stand_height"),
+    CheckConstraint("stand_height_mm - sit_height_mm >= 100", name="ck_users_sit_stand_gap"),
+    CheckConstraint("sit_limit_min BETWEEN 1 AND 240", name="ck_users_sit_limit"),
+)
+# Emails are stored lower case; the index also stops a second account differing only in case.
+Index("uq_users_email_lower", func.lower(users.c.email), unique=True)
+
+sessions = Table(
+    "sessions",
+    metadata,
+    Column("token_hash", Text, primary_key=True),
+    Column("user_id", Integer, ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Index("ix_sessions_expires_at", "expires_at"),
 )

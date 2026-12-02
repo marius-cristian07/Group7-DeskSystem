@@ -4,8 +4,18 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from DeskSystemPROJECT.Domain.errors import DeskNotFound
-from DeskSystemPROJECT.Domain.models import Desk, DeskError, DeskSnapshot, ErrorEntry, ErrorKind, Reading
+from DeskSystemPROJECT.Domain.errors import Conflict, DeskNotFound
+from DeskSystemPROJECT.Domain.models import (
+    Desk,
+    DeskError,
+    DeskSnapshot,
+    ErrorEntry,
+    ErrorKind,
+    Reading,
+    Role,
+    SessionRecord,
+    User,
+)
 
 DESK_A = "cd:fb:1a:53:fb:e6"
 DESK_B = "ee:62:5b:b8:73:1d"
@@ -146,15 +156,94 @@ class InMemoryDeskRepository:
             if (not open_only or e.cleared_at is None) and (desk_ids is None or e.desk_id in desk_ids)
         ]
 
+    def list_unresolved_errors(self, desk_ids: Sequence[str] | None) -> list[DeskError]:
+        return [
+            e
+            for e in reversed(self.errors)
+            if (e.cleared_at is None or e.acknowledged_at is None)
+            and (desk_ids is None or e.desk_id in desk_ids)
+        ]
+
+    def update_layout(self, desk_id: str, zone: str, pos_x: int | None, pos_y: int | None) -> None:
+        if pos_x is not None and any(
+            d.desk_id != desk_id and (d.pos_x, d.pos_y) == (pos_x, pos_y) for d in self.desks.values()
+        ):
+            raise Conflict("position_taken", "Another desk already has that position.")
+        self.desks[desk_id] = replace(self.desks[desk_id], zone=zone, pos_x=pos_x, pos_y=pos_y)
+
+    def get_error(self, error_id: int) -> DeskError | None:
+        return next((e for e in self.errors if e.error_id == error_id), None)
+
+    def acknowledge_error(self, error_id: int, user_id: int, at: datetime) -> None:
+        self.errors = [
+            replace(e, acknowledged_at=at, acknowledged_by=user_id)
+            if e.error_id == error_id and e.acknowledged_at is None
+            else e
+            for e in self.errors
+        ]
+
+
+class InMemoryUserRepository:
+    def __init__(self) -> None:
+        self.users: dict[int, User] = {}
+        self.password_hashes: dict[int, str] = {}
+        self.sessions: dict[str, SessionRecord] = {}
+
+    def add(self, name: str, email: str, password_hash: str, role: Role) -> User:
+        if any(u.email.lower() == email.lower() for u in self.users.values()):
+            raise Conflict("email_taken", "An account with this email already exists.")
+        user = User(len(self.users) + 1, name, email, role)
+        self.users[user.user_id] = user
+        self.password_hashes[user.user_id] = password_hash
+        return user
+
+    def get(self, user_id: int) -> User | None:
+        return self.users.get(user_id)
+
+    def get_credentials(self, email: str) -> tuple[User, str] | None:
+        for user in self.users.values():
+            if user.email.lower() == email.lower():
+                return user, self.password_hashes[user.user_id]
+        return None
+
+    def list(self) -> list[User]:
+        return [self.users[k] for k in sorted(self.users)]
+
+    def update_preferences(
+        self, user_id: int, sit_height_mm: int, stand_height_mm: int, sit_limit_min: int
+    ) -> User:
+        user = replace(
+            self.users[user_id],
+            sit_height_mm=sit_height_mm,
+            stand_height_mm=stand_height_mm,
+            sit_limit_min=sit_limit_min,
+        )
+        self.users[user_id] = user
+        return user
+
+    def add_session(self, session: SessionRecord) -> None:
+        self.sessions[session.token_hash] = session
+
+    def get_session(self, token_hash: str) -> SessionRecord | None:
+        return self.sessions.get(token_hash)
+
+    def delete_session(self, token_hash: str) -> None:
+        self.sessions.pop(token_hash, None)
+
+    def delete_expired_sessions(self, now: datetime) -> None:
+        self.sessions = {k: s for k, s in self.sessions.items() if s.expires_at > now}
+
 
 class FakeUnitOfWork:
     def __init__(self, factory: "FakeUowFactory") -> None:
         self._factory = factory
         self.desks = factory.repository
+        self.users = factory.user_repository
 
     def __enter__(self) -> "FakeUnitOfWork":
-        repo = self.desks
+        repo, users = self.desks, self.users
         self._saved = (dict(repo.desks), list(repo.readings), list(repo.errors))
+        self._saved_users = (dict(users.users), dict(users.password_hashes), dict(users.sessions))
         self._factory.active = True
         return self
 
@@ -163,8 +252,9 @@ class FakeUnitOfWork:
         if exc_type is None:
             self._factory.commits += 1
         else:
-            repo = self.desks
+            repo, users = self.desks, self.users
             repo.desks, repo.readings, repo.errors = self._saved
+            users.users, users.password_hashes, users.sessions = self._saved_users
 
 
 class FakeUowFactory:
@@ -172,6 +262,7 @@ class FakeUowFactory:
 
     def __init__(self) -> None:
         self.repository = InMemoryDeskRepository()
+        self.user_repository = InMemoryUserRepository()
         self.active = False
         self.commits = 0
 
