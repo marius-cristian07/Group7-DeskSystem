@@ -1,20 +1,36 @@
-import { useEffect, useState } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { useAuth } from "./context/AuthContext.jsx";
+import DashboardPage from "./pages/DashboardPage.jsx";
+import LoginPage from "./pages/LoginPage.jsx";
 
 export default function App() {
-  const [health, setHealth] = useState("Loading...");
+  const { user, loading, logout } = useAuth();
 
-  useEffect(() => {
-    // A 503 still carries the health body, so read JSON whatever the status.
-    fetch("/api/health")
-      .then((response) => response.json())
-      .then((body) => setHealth(JSON.stringify(body, null, 2)))
-      .catch(() => setHealth("Backend unreachable"));
-  }, []);
+  if (loading) return <p className="page-message">Loading…</p>;
 
   return (
-    <main>
-      <h1>Smart Office Desks</h1>
-      <pre>{health}</pre>
-    </main>
+    <>
+      <header className="app-header">
+        <h1>Smart Office Desks</h1>
+        {user && (
+          <div className="app-user">
+            <span>
+              {user.name} ({user.role})
+            </span>
+            <button type="button" onClick={logout}>
+              Log out
+            </button>
+          </div>
+        )}
+      </header>
+      <Routes>
+        <Route path="/login" element={user ? <Navigate to="/dashboard" replace /> : <LoginPage />} />
+        <Route
+          path="/dashboard"
+          element={user ? <DashboardPage user={user} /> : <Navigate to="/login" replace />}
+        />
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      </Routes>
+    </>
   );
 }
